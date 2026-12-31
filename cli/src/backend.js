@@ -64,13 +64,6 @@ async function autoaiModels(key) {
 // ---------- Authentification AutoAI (produit de VTH AI) ----------
 // AutoAI utilise une clé de service (intégrée par défaut, surchargeable via AUTOAI_API_KEY).
 // Plus aucun OAuth VTH : VTH AI est down et l'ancien échange /api/auth/* ne répond plus.
-function openBrowser(url) {
-  try {
-    const plat = process.platform;
-    const cmd = plat === "win32" ? `start "" "${url}"` : plat === "darwin" ? `open "${url}"` : `xdg-open "${url}"`;
-    exec(cmd, { timeout: 10000 }, () => {});
-  } catch { /* ignore */ }
-}
 // IMPORTANT : garder synchronisé avec cli/package.json (vérifié par scripts/build-exe.js)
 const getKey = () => (AUTOAI_SERVICE_KEY || "").trim();
 
@@ -302,7 +295,7 @@ async function api(pathname, body, key, method = "POST", signal = undefined) {
     return { session_id: id };
   }
   if (pathname === "/api/me") {
-    return { user_id: "autoai", sessions: localSessions().length, messages_used: 0, is_admin: false, provider: AUTOAI_PRODUCT };
+    return { user_id: "local", sessions: localSessions().length, messages_used: 0, is_admin: false, mode: "local", provider: AUTOAI_PRODUCT };
   }
   if (String(pathname).startsWith("/api/quota/")) {
     return { tokens_remaining: 0, token_limit: 0, usage_percent: 0, unlimited: true, provider: AUTOAI_PRODUCT };
@@ -316,7 +309,7 @@ async function api(pathname, body, key, method = "POST", signal = undefined) {
     throw err;
   }
   if (pathname === "/api/admin/stats") {
-    const err = new Error("Réservé aux comptes admin VTH (indisponible avec AutoAI).");
+    const err = new Error("Indisponible avec AutoAI : aucun compte admin VTH.");
     err.status = 403;
     throw err;
   }

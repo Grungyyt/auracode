@@ -157,12 +157,12 @@ async function splash() {
     const iv = setInterval(() => {
       const p = Math.min(1, (Date.now() - t0) / 2000);
       const fi = Math.floor(Date.now() / 80) % frames.length;
-      setStatus(`${frames[fi]} Connexion à AutoAI (VTH AI)  ${bar(p)}`, "lavender", 0);
+      setStatus(`${frames[fi]} Vérification AutoAI (produit de VTH AI)  ${bar(p)}`, "lavender", 0);
       if (p >= 1) { clearInterval(iv); res(); }
     }, 50);
   });
   const cloudOk = await healthP;
-  setStatus(cloudOk ? "✓ Connecté à AutoAI — produit de VTH AI" : "… AutoAI injoignable — vérifie ta connexion", cloudOk ? "mint" : "peach", 0);
+  setStatus(cloudOk ? "✓ AutoAI prêt — produit de VTH AI" : "… AutoAI injoignable — vérifie ta connexion", cloudOk ? "mint" : "peach", 0);
   // Phase 2 (2 s) : vérification des mises à jour.
   let latest = undefined, done = false;
   const t1 = Date.now();
@@ -256,11 +256,11 @@ async function cmdSetup() {
   cfg.model = model; cfg.effort = effort;
   saveJson(CONFIG_FILE, cfg);
 
-  console.log("\n" + pastel("sky", "◆ Test de connexion à AutoAI..."));
+  console.log("\n" + pastel("sky", "◆ Test d'AutoAI..."));
   try {
     const ok = await autoaiHealth(8000);
     if (!ok) throw new Error("AutoAI injoignable");
-    console.log(pastel("mint", `✓ Connecté à ${AUTOAI_PRODUCT} — produit de ${AUTOAI_VENDOR}.`));
+    console.log(pastel("mint", `✓ ${AUTOAI_PRODUCT} opérationnel — produit de ${AUTOAI_VENDOR}. Aucune connexion VTH requise.`));
   } catch (e) {
     console.log(pastel("pink", "✗ Échec : " + e.message + " (vérifie ta connexion)"));
     return;
@@ -280,7 +280,7 @@ const COMMANDS = [
   { name: "/lang", desc: "Langue des réponses", values: ["fr", "en"] },
   { name: "/theme", desc: "Thème de couleur", values: ["pastel", "sunset", "ocean", "mono", "opencode"] },
   { name: "/sessions", desc: "Panneau des conversations" },
-  { name: "/account", desc: "Panneau du compte (F3)" },
+  { name: "/account", desc: "Panneau de session (F3)" },
   { name: "/retry", desc: "Relancer la dernière réponse" },
   { name: "/compact", desc: "Garder les N derniers blocs (/compact 20)" },
   { name: "/stats", desc: "Stats de la session" },
@@ -317,7 +317,7 @@ const COMMANDS = [
   { name: "/ping", desc: "Latence API" },
   { name: "/top", desc: "Gros fichiers du dossier" },
   { name: "/find", desc: "Chercher dans l'historique" },
-  { name: "/whoami", desc: "Qui suis-je (compte)" },
+  { name: "/whoami", desc: "Utilisateur local (sans compte)" },
   { name: "/banner", desc: "Logo AuraCode" },
   { name: "/de", desc: "Lancer un dé" },
   { name: "/piece", desc: "Pile ou face" },
@@ -374,7 +374,7 @@ const COMMANDS = [
   { name: "/lorem", desc: "Faux texte : /lorem [n]" },
   { name: "/rainbow", desc: "Texte arc-en-ciel" },
   { name: "/cowsay", desc: "Vache qui parle" },
-  { name: "/feux-artifice-test", desc: "Feux d'artifice (admin)" },
+  { name: "/feux-artifice-test", desc: "Feux d'artifice (démo)" },
   { name: "/mkdir", desc: "Crée un dossier : /mkdir <chemin>", files: true },
   { name: "/touch", desc: "Crée un fichier vide : /touch <chemin>", files: true },
   { name: "/resume", desc: "Reprend : /resume [n] (défaut dernière)" },
@@ -384,8 +384,8 @@ const COMMANDS = [
   { name: "/skill", desc: "Compétence perso : /skill <nom>", skills: true },
   { name: "/auto", desc: "Règle auto : /auto <outil> <allow|deny|ask>" },
   { name: "/permissions", desc: "Voir les règles auto" },
-  { name: "/admin-stats", desc: "Stats globales (admin)" },
-  { name: "/admin-sandbox", desc: "Sandbox 1.3 bêta (admin, nouveau terminal)" },
+  { name: "/admin-stats", desc: "Indisponible avec AutoAI" },
+  { name: "/admin-sandbox", desc: "Indisponible avec AutoAI" },
   { name: "/reach", desc: "Test RPC Discord (diagnostic)" },
   { name: "/allow", desc: "Toujours autoriser : /allow <outil>" },
   { name: "/deny", desc: "Toujours refuser : /deny <outil>" },
@@ -541,7 +541,7 @@ class Screen {
   openHelp() {
     const rows = [
       "↑↓ historique • Tab compléter • Ctrl+J saut de ligne",
-      "Ctrl+P palette • F1 aide • F2 API • F3 compte",
+      "Ctrl+P palette • F1 aide • F2 API • F3 session",
       "PgUp/PgDn défiler • Échap annuler • Ctrl+C quitter",
       "@fichier joindre un fichier • /help commandes",
     ];
@@ -610,13 +610,13 @@ class Screen {
     const sbW = Math.min(30, Math.max(20, Math.floor(this.W * 0.3)));
     const me = this.accountCache || {};
     const k = this.state.key || "";
-    const keyType = !k ? "—" : k.startsWith("autoai-svc-") ? "AutoAI (VTH AI)" : k.startsWith("ak-vth-") ? "clé API" : k.startsWith("vth-acc.") ? "compte VTH" : k.startsWith("sk-aura-") ? "master" : "JWT";
+    const keyType = !k ? "—" : k.startsWith("autoai-svc-") ? "clé de service AutoAI" : "AUTOAI_API_KEY";
     const rows = [
-      " Compte",
+      " Session",
       "─".repeat(sbW),
-      ` user ${String(me.user_id || "?").slice(0, 18)}`,
-      ` conv ${(getSessionId() || "—").slice(0, 8)} • ${me.sessions ?? "?"} srv`,
-      ` msgs ${me.messages_used ?? "?"}`,
+      " local • sans compte VTH",
+      ` conv ${(getSessionId() || "—").slice(0, 8)} • ${me.sessions ?? "?"} locale(s)`,
+      ` msgs ${this.messages.length}`,
       ` quota ${String(this.quotaText || "?").slice(0, Math.max(8, sbW - 9))}`,
       ` ${this.state.model} • ${this.state.effort} • ${this.state.lang || "fr"}`,
       ` thème ${this.state.theme || "pastel"} • v${PKG.version}`,

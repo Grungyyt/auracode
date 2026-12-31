@@ -657,7 +657,6 @@ function buildUninstallerPs(o) {
 
 const AURA13_LAUNCH_ISO = "2026-10-18T15:00:00+00:00"; // 17h Paris (été, UTC+2)
 const AURA13_LAUNCH_LABEL = "dimanche 18 octobre à 17h";
-const AURA13_WAIT_URL = "https://ai.vth-mc.fr/?error=try-to-use-1.3";
 // Fenêtre de fête : 3 h après la sortie (splash + feux automatiques).
 const aura13Party = () => {
   try {

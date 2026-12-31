@@ -30,7 +30,6 @@ async function runTUI(state, updateAvailable) {
   } catch { /* ignore */ }
   screen.onQuickSwitch = () => screen.onLine("/conv");
   screen.saveRules = saveRules;
-  if (state.sandbox) screen.sys("🧪 SANDBOX ADMIN — Aura 1.3 déverrouillé (bêta, ne pas diffuser).");
 
   screen.onLine = async (line) => {
     if (screen.pendingWrite && line !== "/end") {
@@ -613,7 +612,7 @@ async function runTUI(state, updateAvailable) {
         case "whoami": {
           try {
             const me = await api("/api/me", null, state.key, "GET");
-            screen.sys(`Toi : ${String(me.user_id || "?").slice(0, 20)} • ${me.sessions || 0} conv • ${me.messages_used || 0} msgs`);
+            screen.sys(`Mode local (sans compte VTH) • utilisateur : ${whoami()} • ${me.sessions || 0} conv locale(s) • fournisseur ${me.provider || AUTOAI_PRODUCT}`);
           } catch (e) { screen.sys("Erreur : " + e.message); }
           return;
         }
@@ -1232,29 +1231,14 @@ async function runTUI(state, updateAvailable) {
             const d = await api("/api/admin/stats", null, state.key, "GET");
             screen.sys(formatAdminStats(d.global || d));
           } catch (e) {
-            if (e && e.status === 403) screen.sys("⛔ Réservé aux comptes avec la permission admin.");
+            if (e && e.status === 403) screen.sys("⛔ Indisponible : AuraCode avec AutoAI n'utilise pas de compte VTH.");
             else screen.sys("Erreur : " + ((e && e.message) || e));
           }
           screen.busy = false; screen.render();
           return;
         }
         case "admin-sandbox": {
-          screen.busy = true; screen.render();
-          try {
-            const me = await api("/api/me", null, state.key, "GET");
-            if (!me.is_admin) {
-              screen.sys("⛔ Sandbox 1.3 réservée aux comptes avec la permission admin.");
-            } else if (process.platform !== "win32") {
-              screen.sys("⛔ Sandbox : nouveau terminal supporté uniquement sous Windows pour l'instant.");
-            } else {
-              const s = sandboxSpawnArgs();
-              const child = spawn(s.launcher, s.args, { detached: true, stdio: "ignore", cwd: process.cwd() });
-              child.unref();
-              screen.sys("🧪 Sandbox admin ouverte dans un nouveau terminal (Aura 1.3 bêta, verrou levé).");
-              screen.sys("Reconnecte-toi via le navigateur dans la nouvelle fenêtre, puis teste en bêta (ne pas diffuser).");
-            }
-          } catch (e) { screen.sys("Erreur : " + ((e && e.message) || e)); }
-          screen.busy = false; screen.render();
+          screen.sys("⛔ Sandbox admin indisponible : AuraCode avec AutoAI n'utilise pas de compte VTH.");
           return;
         }
         case "reach": {
@@ -1910,7 +1894,7 @@ async function runTUI(state, updateAvailable) {
             const me = await api("/api/me", null, state.key, "GET");
             admin = !!(me && me.is_admin);
           } catch (e) { screen.sys("Vérification impossible : " + e.message); return; }
-          if (!admin) { screen.sys("Réservé aux admins."); return; }
+          if (!admin) { screen.sys("Indisponible : AuraCode avec AutoAI n'utilise pas de compte admin VTH."); return; }
           screen.sys("🎆 Test admin — Échap pour passer.");
           await runFireworks(screen, 8, "🎆 Test Aura 1.3 🎆");
           screen.render();
@@ -2055,11 +2039,7 @@ async function runTUI(state, updateAvailable) {
       if (e && e.name === "AbortError") screen.sys("Interrompu (Échap).");
       else {
         const d = e.data || {};
-        const lockHit = state.model === "aura-1.3" || /aura 1\.3/i.test(String(d.hint || "") + " " + String(d.error || ""));
-        if (lockHit && aura13Locked() && !state.sandbox) {
-          screen.sys(`🔒 Aura 1.3 dans ${aura13Countdown()} (${AURA13_LAUNCH_LABEL})`);
-          openBrowser(AURA13_WAIT_URL);
-        } else screen.sys(d.quota_exceeded ? (d.error || "Quota épuisé.") : `Erreur (${e.status || "?"}) : ${e.message}`);
+        screen.sys(d.quota_exceeded ? (d.error || "Quota épuisé.") : `Erreur (${e.status || "?"}) : ${e.message}`);
       }
     }
     const ms = (Date.now() - t0) / 1000;
@@ -2099,7 +2079,7 @@ async function main() {
   let args = process.argv.slice(2);
   if (args.includes("--version") || args.includes("-v")) { console.log(`${PKG.version} (build ${buildId()})`); return; }
   if (args.includes("--help") || args.includes("-h")) {
-    console.log(`AuraCode v${PKG.version} — propulsé par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR})\n\nUsage:\n  auracode              Démarre l'assistant (intro + chat)\n  auracode setup          Écran d'installation pastel (modèle, effort)\n  auracode login          Affiche la connexion AutoAI (clé de service intégrée)\n  auracode logout         Indique comment changer de clé AutoAI\n  auracode new            Nouvelle conversation\n  auracode update         Met à jour le .exe (Windows)\n  auracode uninstall      Désinstalle (confirmation, données effacées)\n  auracode --model X      Modèle (${AUTOAI_MODELS.map((m) => m.id).join(", ")})\n  auracode --effort X     Effort (low, middle, high, xhigh)\n  auracode "question"       Réponse unique sans ouvrir l'interface\n  auracode -p "question" [--output-format=json]  Réponse directe scriptable (pipe/CI)\n  auracode --sandbox       Sandbox admin (nouveau terminal via /admin-sandbox)\n  Plein écran : F2 = API actuelle • /new /model /effort /lang /sessions /conv /resume /retry /bash /read /run /write /mkdir /touch /init /rewind /cost /skill /auto /permissions /admin-stats /admin-sandbox /reach /doctor /stats /quota /image /copy /export /theme /update /clear /help (/tape /help pour tout voir, !cmd = shell direct, Ctrl+O = switch conv)\n`);
+    console.log(`AuraCode v${PKG.version} — propulsé par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR})\n\nUsage:\n  auracode              Démarre l'assistant (intro + chat)\n  auracode setup          Écran d'installation pastel (modèle, effort)\n  auracode login          Vérifie AutoAI (sans connexion VTH)\n  auracode logout         Indique comment changer de clé AutoAI\n  auracode new            Nouvelle conversation\n  auracode update         Met à jour le .exe (Windows)\n  auracode uninstall      Désinstalle (confirmation, données effacées)\n  auracode --model X      Modèle (${AUTOAI_MODELS.map((m) => m.id).join(", ")})\n  auracode --effort X     Effort (low, middle, high, xhigh)\n  auracode "question"       Réponse unique sans ouvrir l'interface\n  auracode -p "question" [--output-format=json]  Réponse directe scriptable (pipe/CI)\n  Plein écran : F2 = API actuelle • /new /model /effort /lang /sessions /conv /resume /retry /bash /read /run /write /mkdir /touch /init /rewind /cost /skill /auto /permissions /reach /doctor /stats /quota /image /copy /export /theme /update /clear /help (/tape /help pour tout voir, !cmd = shell direct, Ctrl+O = switch conv)\n`);
     return;
   }
   purgeStoredSecrets();
@@ -2130,7 +2110,7 @@ async function main() {
     console.log("Clé : " + (envKey ? "AUTOAI_API_KEY (environnement)" : "clé de service intégrée"));
     let ok = false;
     try { ok = await runHealthSequence(); } catch { ok = false; }
-    if (ok) console.log("Connexion AutoAI OK — aucune autre connexion nécessaire.");
+    if (ok) console.log("AutoAI OK — aucune connexion à VTH nécessaire.");
     else console.log("Clé refusée ou AutoAI injoignable : vérifie AUTOAI_API_KEY et ta connexion, puis relance auracode login.");
     return;
   }
@@ -2162,10 +2142,6 @@ async function main() {
   if (first && !["login", "logout", "new", "setup", "update"].includes(first) && !first.startsWith("-")) {
     // Mode one-shot : auracode "ma question" → réponse directe, sans interface.
     const q = args.join(" ");
-    if ((model === "aura-2" || (model === "aura-1.3" && aura13Locked())) && !sandboxMode) {
-      console.log(unavailableText(model).join("\n"));
-      return;
-    }
     let key = getKey();
     if (!key) { console.log("Clé AutoAI absente. Définis AUTOAI_API_KEY puis relance."); return; }
     let sid = getSessionId();
@@ -2176,11 +2152,7 @@ async function main() {
       else console.log("\n" + (d.reply || "").trim() + "\n");
     } catch (e) {
       const er = e.data || {};
-      const lockHit = /aura 1\.3/i.test(String(er.hint || "") + " " + String(er.error || ""));
-      if (lockHit && aura13Locked() && !sandboxMode) {
-        console.log(`🔒 Aura 1.3 dans ${aura13Countdown()} (${AURA13_LAUNCH_LABEL})`);
-        openBrowser(AURA13_WAIT_URL);
-      } else console.log(er.quota_exceeded ? (er.error || "Quota épuisé.") : "Erreur (" + (e.status || "?") + ") : " + e.message);
+      console.log(er.quota_exceeded ? (er.error || "Quota épuisé.") : "Erreur (" + (e.status || "?") + ") : " + e.message);
     }
     return;
   }
@@ -2219,7 +2191,7 @@ async function main() {
     return;
   }
   // ---------- Mode plein écran ----------
-  const state = { key, model, effort, lang, theme: "pastel", sandbox: sandboxMode };
+  const state = { key, model, effort, lang, theme: "pastel" };
   try {
     const savedTheme = loadJson(CONFIG_FILE, {}).theme;
     if (savedTheme && THEMES[savedTheme]) {

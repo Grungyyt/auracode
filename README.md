@@ -40,7 +40,7 @@ Dans l'interface : `/new` `/model` `/effort` `/quota` `/image` `/copy` `/export`
 
 ## Première utilisation
 
-Aucune connexion nécessaire : AuraCode utilise AutoAI (`https://autoai.vth-game.fun/v1`) avec une clé de service intégrée.
+Aucun compte ni connexion VTH : AuraCode utilise AutoAI (`https://autoai.vth-game.fun/v1`) avec une clé de service intégrée.
 
 Pour utiliser une autre clé ou une autre URL : définis `AUTOAI_API_KEY` et/ou `AUTOAI_API_URL` dans ton environnement.
 
