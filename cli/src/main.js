@@ -2094,15 +2094,13 @@ async function main() {
   if (mi >= 0 && args[mi + 1]) model = autoaiModel(args[mi + 1]);
   const ei = args.indexOf("--effort");
   if (ei >= 0 && args[ei + 1]) effort = args[ei + 1];
-  let printMode = false, outFormat = "text", sandboxMode = false;
+  let printMode = false, outFormat = "text";
   args = args.filter((a) => {
     if (a === "-p" || a === "--print") { printMode = true; return false; }
-    if (a === "--sandbox") { sandboxMode = true; return false; }
     const m = /^--output-format=(.+)$/.exec(a);
     if (m) { outFormat = m[1] === "json" ? "json" : "text"; return false; }
     return true;
   });
-  if (sandboxMode) model = AUTOAI_DEFAULT_MODEL;
 
   if (args[0] === "login") {
     console.log(`${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR}) : ${API}`);
@@ -2171,8 +2169,8 @@ async function main() {
   try { await runHealthSequence(); } catch { /* silencieux */ }
   try {
     if (!getSessionId()) {
-      // Sync inter-comptes : reprend la dernière conversation du serveur (web ↔ CLI
-      // partagent les mêmes sessions) au lieu d'en créer une neuve à chaque dossier.
+      // Reprend la dernière conversation locale enregistrée au lieu d'en créer
+      // une neuve à chaque dossier (historique stocké dans ~/.auracode).
       let synced = false;
       try {
         const d = await api("/api/sessions", null, key, "GET");

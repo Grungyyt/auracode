@@ -735,7 +735,7 @@ async function cmdUninstall() {
   plan.removePaths.forEach((p) => console.log("  Supprimé : " + p));
   plan.rmdirParents.forEach((p) => console.log("  Dossier vidé si vide : " + p));
   console.log("  Retiré du PATH utilisateur (si présent).");
-  console.log("  Les conversations serveur sont conservées (compte intact).");
+  console.log("  Données locales (~/.auracode : réglages, historique, sessions) : conservées sauf si tu choisis de les supprimer.");
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const askYN = (q) => new Promise((res) => rl.question(q + " [o/N] ", (a) => res(/^o(ui)?$/i.test(a.trim()))));
   if (!(await askYN("Désinstaller le programme ?"))) { console.log("Annulé."); rl.close(); return; }

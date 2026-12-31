@@ -2164,7 +2164,7 @@ async function cmdUninstall() {
   plan.removePaths.forEach((p) => console.log("  Supprimé : " + p));
   plan.rmdirParents.forEach((p) => console.log("  Dossier vidé si vide : " + p));
   console.log("  Retiré du PATH utilisateur (si présent).");
-  console.log("  Les conversations serveur sont conservées (compte intact).");
+  console.log("  Données locales (~/.auracode : réglages, historique, sessions) : conservées sauf si tu choisis de les supprimer.");
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const askYN = (q) => new Promise((res) => rl.question(q + " [o/N] ", (a) => res(/^o(ui)?$/i.test(a.trim()))));
   if (!(await askYN("Désinstaller le programme ?"))) { console.log("Annulé."); rl.close(); return; }
@@ -2437,17 +2437,24 @@ async function cmdSetup() {
   // 2. Modèle AutoAI (liste live du serveur, sinon liste locale)
   console.log("");
   const liveModels = await autoaiModels(key);
-  const model = await choose("Étape 2/3 — Choisis ton modèle AutoAI", (liveModels.length ? liveModels : AUTOAI_MODELS).map((m) => ({ value: m.id, label: m.name || m.id, desc: "" })));
-  if (!model) { console.log("Annulé."); return; }
+  const modelChoices = (liveModels.length ? liveModels : AUTOAI_MODELS).map((m) => ({ value: m.id, label: m.name || m.id, desc: "" }));
+  let model = modelChoices[0] ? modelChoices[0].value : AUTOAI_DEFAULT_MODEL;
+  let effort = "middle";
+  if (process.stdin.isTTY) {
+    model = await choose("Étape 2/3 — Choisis ton modèle AutoAI", modelChoices);
+    if (!model) { console.log("Annulé."); return; }
 
-  // 3. Effort (avec temps et coût visibles)
-  console.log("");
-  const effort = (await choose("Étape 3/3 — Niveau de réflexion", [
-    { value: "low", label: "Low", desc: "~5-10s • 256 tokens • coût x1 • réponses courtes" },
-    { value: "middle", label: "Middle", desc: "~15-30s • 512 tokens • coût x1 • équilibré" },
-    { value: "high", label: "High", desc: "~1-2 min • 1024 tokens • coût x1.5 • détaillé" },
-    { value: "xhigh", label: "XHigh", desc: "~2-4 min • 1536 tokens • coût x2 • réflexion maximale" },
-  ])) || "middle";
+    // 3. Effort (avec temps et coût visibles)
+    console.log("");
+    effort = (await choose("Étape 3/3 — Niveau de réflexion", [
+      { value: "low", label: "Low", desc: "~5-10s • 256 tokens • coût x1 • réponses courtes" },
+      { value: "middle", label: "Middle", desc: "~15-30s • 512 tokens • coût x1 • équilibré" },
+      { value: "high", label: "High", desc: "~1-2 min • 1024 tokens • coût x1.5 • détaillé" },
+      { value: "xhigh", label: "XHigh", desc: "~2-4 min • 1536 tokens • coût x2 • réflexion maximale" },
+    ])) || "middle";
+  } else {
+    console.log(pastel("sky", `  Mode non interactif : modèle ${model}, effort ${effort}.`));
+  }
 
   const cfg = loadJson(CONFIG_FILE, {});
   cfg.model = model; cfg.effort = effort;
@@ -5545,15 +5552,13 @@ async function main() {
   if (mi >= 0 && args[mi + 1]) model = autoaiModel(args[mi + 1]);
   const ei = args.indexOf("--effort");
   if (ei >= 0 && args[ei + 1]) effort = args[ei + 1];
-  let printMode = false, outFormat = "text", sandboxMode = false;
+  let printMode = false, outFormat = "text";
   args = args.filter((a) => {
     if (a === "-p" || a === "--print") { printMode = true; return false; }
-    if (a === "--sandbox") { sandboxMode = true; return false; }
     const m = /^--output-format=(.+)$/.exec(a);
     if (m) { outFormat = m[1] === "json" ? "json" : "text"; return false; }
     return true;
   });
-  if (sandboxMode) model = AUTOAI_DEFAULT_MODEL;
 
   if (args[0] === "login") {
     console.log(`${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR}) : ${API}`);
@@ -5622,8 +5627,8 @@ async function main() {
   try { await runHealthSequence(); } catch { /* silencieux */ }
   try {
     if (!getSessionId()) {
-      // Sync inter-comptes : reprend la dernière conversation du serveur (web ↔ CLI
-      // partagent les mêmes sessions) au lieu d'en créer une neuve à chaque dossier.
+      // Reprend la dernière conversation locale enregistrée au lieu d'en créer
+      // une neuve à chaque dossier (historique stocké dans ~/.auracode).
       let synced = false;
       try {
         const d = await api("/api/sessions", null, key, "GET");
