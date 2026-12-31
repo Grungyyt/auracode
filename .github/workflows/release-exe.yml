@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "v*"
+    branches:
+      - main
 
 permissions:
   contents: write
@@ -11,34 +13,54 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Verifie version package.json = tag
+      - name: Resout le tag a publier
+        id: ver
         shell: pwsh
         run: |
           $pkg = (Get-Content cli/package.json -Raw | ConvertFrom-Json).version
-          $tag = "${{ github.ref_name }}".TrimStart("v")
-          if ($pkg -ne $tag) { Write-Error "package.json ($pkg) != tag (${{ github.ref_name }}). Aligne la version avant de tagger."; exit 1 }
-      - run: node scripts/build-exe.js
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+            if ($pkg -ne $tag.TrimStart("v")) { Write-Error "package.json ($pkg) != tag ($tag). Aligne la version avant de tagger."; exit 1 }
+            "tag=$tag" | Out-File -Append -FilePath $env:GITHUB_OUTPUT
+            "publish=true" | Out-File -Append -FilePath $env:GITHUB_OUTPUT
+            exit 0
+          }
+          $tag = "v$pkg"
+          gh release view $tag --json tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag deja publiee : rien a faire."
+            "publish=false" | Out-File -Append -FilePath $env:GITHUB_OUTPUT
+          } else {
+            "publish=true" | Out-File -Append -FilePath $env:GITHUB_OUTPUT
+          }
+          "tag=$tag" | Out-File -Append -FilePath $env:GITHUB_OUTPUT
+      - if: steps.ver.outputs.publish == 'true'
+        run: node scripts/build-exe.js
       - name: Verifie le .exe (refuse un binaire non fusionne)
+        if: steps.ver.outputs.publish == 'true'
         shell: pwsh
         run: |
           $o = (& .\cli\dist\auracode.exe --help 2>&1 | Out-String)
           Write-Host $o
           if ($o -notmatch "AuraCode") { throw "exe invalide : blob non fusionne" }
       - name: Publie la release GitHub
+        if: steps.ver.outputs.publish == 'true'
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = "${{ steps.ver.outputs.tag }}"
           $exe = "cli/dist/auracode.exe"
           gh release view $tag --json tagName 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $exe --clobber
+          } elseif ("${{ github.ref_type }}" -eq "branch") {
+            gh release create $tag $exe --target "${{ github.sha }}" --title $tag --generate-notes
           } else {
             gh release create $tag $exe --title $tag --generate-notes
           }
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
