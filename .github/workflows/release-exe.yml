@@ -41,6 +41,7 @@ jobs:
             "publish=true" | Out-File -Append -FilePath $env:GITHUB_OUTPUT
           }
           "tag=$tag" | Out-File -Append -FilePath $env:GITHUB_OUTPUT
+          exit 0
       - if: steps.ver.outputs.publish == 'true'
         run: node scripts/build-exe.js
       - name: Verifie le .exe (refuse un binaire non fusionne)
