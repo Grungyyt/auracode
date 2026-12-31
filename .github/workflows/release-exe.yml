@@ -13,8 +13,6 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,6 +21,8 @@ jobs:
       - name: Resout le tag a publier
         id: ver
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $pkg = (Get-Content cli/package.json -Raw | ConvertFrom-Json).version
           if ("${{ github.ref_type }}" -eq "tag") {
@@ -54,6 +54,8 @@ jobs:
       - name: Publie la release GitHub
         if: steps.ver.outputs.publish == 'true'
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ steps.ver.outputs.tag }}"
           $exe = "cli/dist/auracode.exe"
