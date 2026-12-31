@@ -2,7 +2,7 @@
 // Bundlé : symboles partagés fournis par shared.js (même portée finale).
 
 function adLine(W) {
-  const txt = "✨ Aura 1.1 & Aura 1.1 Code by VTH Group — /model pour choisir !";
+  const txt = "✨ Propulsé par AutoAI, un produit de VTH AI — /model pour choisir !";
   const pad = " ".repeat(Math.max(0, Math.floor((W - txt.length) / 2)));
   return pad + P.bold + P.butter + txt + P.reset;
 }
@@ -105,7 +105,7 @@ async function runFireworks(screen, seconds = 7, title = "🎆 Aura 1.3 est là 
 const TIPS = [
   "Astuce : / + Tab complète les commandes",
   "Astuce : @fichier joint un fichier au message",
-  "Astuce : Ctrl+P palette • F1 aide • F2 sessions",
+  "Astuce : Ctrl+P palette • F1 aide • F2 API",
   "Astuce : /timer 25m + /todo pour rester focus",
   "Astuce : Échap interrompt une réponse en cours",
   "Astuce : /export html sauve la conversation",
@@ -150,19 +150,19 @@ async function splash() {
   const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
   const BAR_W = 26;
   const bar = (p) => "█".repeat(Math.round(p * BAR_W)) + "─".repeat(BAR_W - Math.round(p * BAR_W));
-  // Phase 1 (2 s) : connexion au cloud VTH + barre de progression.
-  const healthP = fetch(API + "/health", { signal: AbortSignal.timeout(5000) }).then((r) => r.ok).catch(() => false);
+  // Phase 1 (2 s) : connexion à AutoAI (produit de VTH AI) + barre de progression.
+  const healthP = autoaiHealth(5000);
   const t0 = Date.now();
   await new Promise((res) => {
     const iv = setInterval(() => {
       const p = Math.min(1, (Date.now() - t0) / 2000);
       const fi = Math.floor(Date.now() / 80) % frames.length;
-      setStatus(`${frames[fi]} Connexion au cloud VTH  ${bar(p)}`, "lavender", 0);
+      setStatus(`${frames[fi]} Connexion à AutoAI (VTH AI)  ${bar(p)}`, "lavender", 0);
       if (p >= 1) { clearInterval(iv); res(); }
     }, 50);
   });
   const cloudOk = await healthP;
-  setStatus(cloudOk ? "✓ Connecté au cloud VTH" : "… Cloud injoignable — vérifie ta connexion", cloudOk ? "mint" : "peach", 0);
+  setStatus(cloudOk ? "✓ Connecté à AutoAI — produit de VTH AI" : "… AutoAI injoignable — vérifie ta connexion", cloudOk ? "mint" : "peach", 0);
   // Phase 2 (2 s) : vérification des mises à jour.
   let latest = undefined, done = false;
   const t1 = Date.now();
@@ -231,22 +231,17 @@ async function cmdSetup() {
     pastel("sky", "Configuration en 3 étapes, couleurs pastel incluses."),
     "",
   ]);
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const askLine = (q) => new Promise((res) => rl.question(P.sky + "◆ " + q + P.reset + " ", res));
+  // 1. AutoAI : clé de service intégrée (produit de VTH AI), aucune saisie nécessaire.
+  console.log("\n" + pastel("lavender", `◆ Étape 1/3 — ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR}) : clé de service intégrée`));
+  console.log(pastel("sky", `  API : ${API}`));
+  const key = getKey();
+  if (!key) { console.log(pastel("pink", "Clé AutoAI absente, installation annulée.")); return; }
 
-  // 1. Clé API (mémoire seule : jamais stockée, login à chaque lancement)
-  console.log("\n" + pastel("lavender", "◆ Étape 1/3 — Colle ta clé API (ak-vth-... depuis https://auth.vth-mc.fr/profile)"));
-  const key = (await askLine("Clé :")).trim();
-  if (!key) { console.log(pastel("pink", "Clé vide, installation annulée.")); rl.close(); return; }
-  memApiKey = key;
-
-  // 2. Modèle (avec stats visibles)
+  // 2. Modèle AutoAI (liste live du serveur, sinon liste locale)
   console.log("");
-  const model = await choose("Étape 2/3 — Choisis ton modèle", [
-    { value: "aura-1.1", label: "Aura 1.1", desc: "1.5B • ~30 mots/s • coût x1 • quotidien" },
-    { value: "aura-1.1-code", label: "Aura 1.1 Code", desc: "3B code • ~20 mots/s • coût x2 • programmation" },
-  ]);
-  if (!model) { console.log("Annulé."); rl.close(); return; }
+  const liveModels = await autoaiModels(key);
+  const model = await choose("Étape 2/3 — Choisis ton modèle AutoAI", (liveModels.length ? liveModels : AUTOAI_MODELS).map((m) => ({ value: m.id, label: m.name || m.id, desc: "" })));
+  if (!model) { console.log("Annulé."); return; }
 
   // 3. Effort (avec temps et coût visibles)
   console.log("");
@@ -260,14 +255,14 @@ async function cmdSetup() {
   const cfg = loadJson(CONFIG_FILE, {});
   cfg.model = model; cfg.effort = effort;
   saveJson(CONFIG_FILE, cfg);
-  rl.close();
 
-  console.log("\n" + pastel("sky", "◆ Test de connexion au cloud..."));
+  console.log("\n" + pastel("sky", "◆ Test de connexion à AutoAI..."));
   try {
-    const me = await api("/api/me", null, key, "GET");
-    console.log(pastel("mint", `✓ Connecté ! ${me.sessions || 0} discussion(s) sur ton compte.`));
+    const ok = await autoaiHealth(8000);
+    if (!ok) throw new Error("AutoAI injoignable");
+    console.log(pastel("mint", `✓ Connecté à ${AUTOAI_PRODUCT} — produit de ${AUTOAI_VENDOR}.`));
   } catch (e) {
-    console.log(pastel("pink", "✗ Échec : " + e.message + " (vérifie ta clé)"));
+    console.log(pastel("pink", "✗ Échec : " + e.message + " (vérifie ta connexion)"));
     return;
   }
   pastelBox("Installation terminée ✓", [
@@ -280,11 +275,11 @@ async function cmdSetup() {
 // ---------- Commandes slash (avec autocomplétion) ----------
 const COMMANDS = [
   { name: "/new", desc: "Nouvelle conv" },
-  { name: "/model", desc: "Voir / changer de modèle", values: ["aura-1.1", "aura-1.1-code"] },
+  { name: "/model", desc: "Voir / changer de modèle", values: AUTOAI_MODELS.map((m) => m.id) },
   { name: "/effort", desc: "Voir / changer l'effort", values: ["low", "middle", "high", "xhigh"] },
   { name: "/lang", desc: "Langue des réponses", values: ["fr", "en"] },
   { name: "/theme", desc: "Thème de couleur", values: ["pastel", "sunset", "ocean", "mono", "opencode"] },
-  { name: "/sessions", desc: "Panneau des conversations (F2)" },
+  { name: "/sessions", desc: "Panneau des conversations" },
   { name: "/account", desc: "Panneau du compte (F3)" },
   { name: "/retry", desc: "Relancer la dernière réponse" },
   { name: "/compact", desc: "Garder les N derniers blocs (/compact 20)" },
@@ -421,6 +416,7 @@ class Screen {
     this.draft = "";
     this.modal = null;
     this.sidebar = false;
+    this.apiPanel = false;
     this.sessionsCache = [];
     this.account = false;
     this.accountCache = {};
@@ -545,7 +541,7 @@ class Screen {
   openHelp() {
     const rows = [
       "↑↓ historique • Tab compléter • Ctrl+J saut de ligne",
-      "Ctrl+P palette • F1 aide • F2 sessions • F3 compte • Alt+1-9 switch",
+      "Ctrl+P palette • F1 aide • F2 API • F3 compte",
       "PgUp/PgDn défiler • Échap annuler • Ctrl+C quitter",
       "@fichier joindre un fichier • /help commandes",
     ];
@@ -556,6 +552,7 @@ class Screen {
     this.sidebar = !this.sidebar;
     if (this.sidebar) {
       this.account = false;
+      this.apiPanel = false;
       try {
         const d = await api("/api/sessions", null, this.state.key, "GET");
         this.sessionsCache = (d.sessions || []).slice(-9);
@@ -568,6 +565,7 @@ class Screen {
     this.account = !this.account;
     if (this.account) {
       this.sidebar = false;
+      this.apiPanel = false;
       try {
         const me = await api("/api/me", null, this.state.key, "GET");
         this.accountCache = me || {};
@@ -576,11 +574,43 @@ class Screen {
     this.render();
   }
 
+  toggleApiPanel() {
+    this.apiPanel = !this.apiPanel;
+    if (this.apiPanel) { this.sidebar = false; this.account = false; }
+    this.render();
+  }
+
+  apiRows(h) {
+    const sbW = Math.min(40, Math.max(32, Math.floor(this.W * 0.4)));
+    const [l1, l2, l3] = autoaiInfoLines();
+    const rows = [
+      " " + l1,
+      "─".repeat(sbW),
+      " " + l2,
+      "",
+      " " + l3,
+      "",
+      " API : " + String(API).replace(/^https?:\/\//, ""),
+      " Modèle : " + String(this.state.model || ""),
+    ];
+    while (rows.length < h - 1) rows.push("");
+    rows.push("F2 fermer");
+    const base = rows.map((r) => r.slice(0, sbW));
+    const tinted = base.map((r, i) => {
+      if (i === 0) return P.lavender + r + P.reset;
+      if (i === 1 || i === base.length - 2 || i === base.length - 1) return P.dim + r + P.reset;
+      if (i === 2) return P.butter + r + P.reset;
+      if (i === 4) return P.mint + r + P.reset;
+      return P.sky + r + P.reset;
+    });
+    return { sbW, rows: tinted.slice(0, h) };
+  }
+
   accountRows(h) {
     const sbW = Math.min(30, Math.max(20, Math.floor(this.W * 0.3)));
     const me = this.accountCache || {};
     const k = this.state.key || "";
-    const keyType = !k ? "—" : k.startsWith("ak-vth-") ? "clé API" : k.startsWith("vth-acc.") ? "compte VTH" : k.startsWith("sk-aura-") ? "master" : "JWT";
+    const keyType = !k ? "—" : k.startsWith("autoai-svc-") ? "AutoAI (VTH AI)" : k.startsWith("ak-vth-") ? "clé API" : k.startsWith("vth-acc.") ? "compte VTH" : k.startsWith("sk-aura-") ? "master" : "JWT";
     const rows = [
       " Compte",
       "─".repeat(sbW),
@@ -628,7 +658,7 @@ class Screen {
       rows.push(`${mark}${i + 1} ${id} ${vbar(pct, 5)} ${String(s.model || "").slice(0, 8)}`.slice(0, sbW));
     }
     while (rows.length < h - 1) rows.push("");
-    rows.push("Alt+n • F2 fermer".slice(0, sbW));
+    rows.push("Alt+n • Échap fermer".slice(0, sbW));
     const tinted = rows.map((r, i) => {
       if (i === 0) return P.lavender + r + P.reset;
       if (i === rows.length - 1) return P.dim + r + P.reset;
@@ -681,6 +711,7 @@ class Screen {
       const sid = getSessionId();
       if (!sid) { this.quotaText = ""; this.quotaPct = 0; return; }
       const q = await api("/api/quota/" + sid, null, this.state.key, "GET");
+      if (q && q.unlimited) { this.quotaText = AUTOAI_PRODUCT; this.quotaPct = 0; return; }
       this.quotaText = `Tokens ${q.tokens_remaining}/${q.token_limit}`;
       this.quotaPct = Math.max(0, Math.min(100, Number(q.usage_percent) || 0));
     } catch { this.quotaText = ""; this.quotaPct = 0; }
@@ -819,7 +850,7 @@ class Screen {
         P.sky + "L'IA qui pilote ton PC" + P.reset,
         "",
         `Tape ton message + ${kbd("Entrée")}  •  ${kbd("/")} commandes  •  ${kbd("Ctrl+P")} palette`,
-        `${kbd("@fichier")} joint un fichier  •  ${kbd("F1")} aide  •  ${kbd("F2")} sessions`,
+        `${kbd("@fichier")} joint un fichier  •  ${kbd("F1")} aide  •  ${kbd("F2")} API`,
         "",
         P.dim + `${this.state.model} • ${this.state.effort} • ${this.state.lang || "fr"}` + P.reset,
       ];
@@ -889,7 +920,7 @@ class Screen {
 
     let out = "\x1b[?25l\x1b[H";
     out += header + "\x1b[K\n";
-    const sb = !this.modal ? (this.sidebar ? this.sidebarRows(viewH) : this.account ? this.accountRows(viewH) : null) : null;
+    const sb = !this.modal ? (this.apiPanel ? this.apiRows(viewH) : this.sidebar ? this.sidebarRows(viewH) : this.account ? this.accountRows(viewH) : null) : null;
     const msgW = sb ? W - sb.sbW - 1 : W;
     const showBar = !sb && !this.modal && maxScroll > 0;
     const thumbAt = showBar ? Math.round((1 - this.scroll / Math.max(1, maxScroll)) * (viewH - 1)) : -1;
@@ -1139,6 +1170,8 @@ class Screen {
       this.switchSession(parseInt(str, 10) - 1);
       return;
     }
+    // F2 (API actuelle) reste disponible même pendant une réponse ou une confirmation.
+    if (key.name === "f2") { this.toggleApiPanel(); return; }
     if (this.confirmState) {
       const c = (str || "").toLowerCase();
       if (c === "y" || c === "o") this.resolveConfirm(true);
@@ -1164,7 +1197,6 @@ class Screen {
     if (key.ctrl && key.name === "p") { this.openPalette(); return; }
     if (key.ctrl && key.name === "o") { if (typeof this.onQuickSwitch === "function") this.onQuickSwitch(); else { this.input = "/conv "; this.cursor = this.input.length; this.onEdit(); } return; }
     if (key.name === "f1") { this.openHelp(); return; }
-    if (key.name === "f2") { this.toggleSidebar(); return; }
     if (key.name === "f3") { this.toggleAccount(); return; }
     if (str === "\n" || (key.meta && key.name === "return")) {
       this.input = this.input.slice(0, this.cursor) + "\n" + this.input.slice(this.cursor);
@@ -1208,7 +1240,7 @@ class Screen {
         return;
       case "tab": this.acceptCompletion(); return;
       case "escape":
-        if (this.sidebar || this.account) { this.sidebar = false; this.account = false; this.render(); }
+        if (this.apiPanel || this.sidebar || this.account) { this.apiPanel = false; this.sidebar = false; this.account = false; this.render(); }
         else if (this.completion) { this.completion = null; this.render(); }
         else if (this.input) { this.input = ""; this.cursor = 0; this.render(); }
         return;

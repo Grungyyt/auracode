@@ -14,7 +14,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
 
 const BANNER = [
   "#!/usr/bin/env node",
-  "/* AuraCode — agent terminal connecté au cloud VTH (api.ia.vth-mc.fr).",
+  "/* AuraCode — agent terminal propulsé par AutoAI (https://autoai.vth-game.fun/v1), produit de VTH AI.",
   " * Zéro dépendance, Node 18+. Stockage privé : sessions sur ton VPS.",
   " * FICHIER GÉNÉRÉ — ne pas éditer. Sources : cli/src/shared.js (commun),",
   " * backend.js (API/agent/outils/auth), ui.js (affichage terminal), main.js (commandes).",

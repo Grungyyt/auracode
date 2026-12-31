@@ -95,6 +95,24 @@ const tests = `
 
   // --- auraFile ---
   ok(typeof auraFile() === "string", "auraFile: retourne une string (vide si absent)");
+
+  // --- AutoAI (produit de VTH AI) ---
+  const info = autoaiInfoLines();
+  ok(info.includes("API Actuelle : AutoAI"), "autoaiInfoLines: API Actuelle AutoAI");
+  ok(info.includes("reason : VTH AI est down"), "autoaiInfoLines: reason VTH AI est down");
+  ok(info.includes("AutoAI est un produit de VTH AI"), "autoaiInfoLines: produit de VTH AI");
+  ok(autoaiModel("aura-1.1") === "prumagpt-5.6" && autoaiModel("prumagpt-5.6") === "prumagpt-5.6", "autoaiModel: alias + id");
+  const tr = trimChatMessages([{ role: "system", content: "sys" }, { role: "user", content: "u1" }, { role: "assistant", content: "a1" }, { role: "user", content: "u2" }], 2, 10000);
+  ok(tr[0].role === "system" && tr.length === 3 && tr[2].content === "u2", "trimChatMessages: garde system + plus recents");
+  ok(wantsAction("Crée le fichier hello.txt avec le contenu bonjour") === true, "wantsAction: demande d'action");
+  ok(wantsAction("Quel fichier as-tu créé ?") === false, "wantsAction: question sur un fichier = non");
+  ok(wantsAction("Explique-moi ce que fait ce script") === false, "wantsAction: explication = non");
+  ok(wantsAction("Lis le fichier README.md") === true, "wantsAction: lecture = oui");
+
+  // --- Identité : l'IA s'appelle Aura ---
+  ok(AURA_NAME === "Aura", "identité: AURA_NAME = Aura");
+  ok(autoaiSystemPrompt("français").includes("Ton nom est Aura"), "identité: prompt par défaut = Aura");
+  ok(SYSTEM.includes("Tu es Aura") && SYSTEM.includes("Ton nom est Aura"), "identité: prompt agent = Aura");
 })();
 `;
 eval(sharedSrc + "\n" + backendSrc + "\n" + tests);

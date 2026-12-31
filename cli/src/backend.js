@@ -1,32 +1,69 @@
 // cli/src/backend.js — API, agent, outils, auth, sessions, update.
 // Bundlé : symboles partagés fournis par shared.js (même portée finale).
 
-const API = process.env.AURA_API || "https://api.ia.vth-mc.fr";
-// ---------- Auth VTH (OAuth service AuraCode) ----------
-// La CLÉ PRIVÉE ne vit QUE sur le VPS (jamais dans ce fichier public).
-// Le CLI obtient access/refresh via le VPS (/api/auth/exchange).
-const VTH_FILE = path.join(HOME, "vth.json"); // historique : plus jamais écrit (mémoire seule)
-const AURA_PUBLIC_ID = process.env.AURA_PUBLIC_ID || "N8FjCur0OABUofZBIwBibnEMTN9RrA4F";
-const AURA_AUTH_BASE = (process.env.AURA_AUTH_BASE || "https://auth.vth-mc.fr").replace(/\/$/, "");
-const AURA_LOGIN_PORT = parseInt(process.env.AURA_LOGIN_PORT || "3000", 10) || 3000;
-let memVthStore = null;
-const loadVth = () => memVthStore || {};
-const saveVth = (o) => { memVthStore = o; };
-const clearVth = () => { memVthStore = null; };
-let memApiKey = null;
-let vthCurrent = null; // access token en cours (évite les doubles refresh)
-const isVthToken = (k) => typeof k === "string" && k.startsWith("vth-acc.");
-// State CSRF 32 chars (doc VTH : lettres, chiffres, - et _).
-const newState32 = () => {
-  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-  const b = crypto.randomBytes(32);
-  let s = "";
-  for (let i = 0; i < b.length && s.length < 32; i++) s += A[b[i] % 64];
-  if (s.length < 32) throw new Error("state trop court");
-  return s;
+// ---------- AutoAI — produit de VTH AI ----------
+// VTH AI est down : AuraCode utilise AutoAI, l'API IA de VTH AI (compatible OpenAI).
+const AUTOAI_PRODUCT = "AutoAI";
+const AUTOAI_VENDOR = "VTH AI";
+const AUTOAI_REASON = "VTH AI est down";
+const AUTOAI_BASE = (process.env.AUTOAI_API_URL || process.env.AURA_API || "https://autoai.vth-game.fun/v1").replace(/\/+$/, "");
+const AUTOAI_ORIGIN = AUTOAI_BASE.replace(/\/v1$/, "");
+const AUTOAI_DEFAULT_MODEL = "prumagpt-5.6";
+const AUTOAI_MODELS = [
+  { id: "prumagpt-5.6", label: "PrumaGPT 5.6 (PrumaGPT)" },
+  { id: "poolside]laguna-xs-2.1", label: "Laguna XS 2.1 (Nvidia)" },
+];
+const AUTOAI_ALIASES = {
+  "aura-1.1": "prumagpt-5.6",
+  "aura-1.1-code": "prumagpt-5.6",
+  "aura-1.3": "prumagpt-5.6",
+  "aura-2": "prumagpt-5.6",
 };
-const vthAuthorizeUrl = (state) =>
-  `${AURA_AUTH_BASE}/authorize?public_token=${encodeURIComponent(AURA_PUBLIC_ID)}&state=${encodeURIComponent(state)}`;
+const AUTOAI_SERVICE_KEY = String(process.env.AUTOAI_API_KEY || "").trim() || "autoai-svc-95679e0db00a9fb45e4d6934ac9be6fd9223299c4ce6737b";
+const API = AUTOAI_BASE;
+// Identité commune à tous les modèles : l'IA s'appelle Aura.
+const AURA_NAME = "Aura";
+const AURA_IDENTITY = `Ton nom est ${AURA_NAME} (l'IA d'AuraCode). Si on te demande qui tu es ou comment tu t'appelles, réponds ${AURA_NAME}.`;
+const autoaiSystemPrompt = (lang) => `${AURA_IDENTITY} Tu es un assistant utile et concis. Réponds en ${lang}.`;
+const autoaiModel = (m) => AUTOAI_ALIASES[m] || String(m || "").trim() || AUTOAI_DEFAULT_MODEL;
+const autoaiInfoLines = () => [
+  `API Actuelle : ${AUTOAI_PRODUCT}`,
+  `reason : ${AUTOAI_REASON}`,
+  `${AUTOAI_PRODUCT} est un produit de ${AUTOAI_VENDOR}`,
+];
+// Vérifie qu'AutoAI répond ET que la clé est acceptée (GET /models avec Bearer).
+const autoaiHealth = async (timeout = 6000) => {
+  try {
+    const r = await fetch(API + "/models", {
+      signal: AbortSignal.timeout(timeout),
+      headers: { "User-Agent": "AuraCode", Authorization: "Bearer " + getKey() },
+    });
+    const d = await r.json().catch(() => ({}));
+    return r.ok && Array.isArray(d.data);
+  } catch { return false; }
+};
+// Garde le modèle recommandé (défaut) en premier, quel que soit l'ordre du serveur.
+const orderAutoaiModels = (list) => {
+  const pref = AUTOAI_MODELS.map((m) => m.id);
+  return (list || []).slice().sort((a, b) => {
+    const ia = pref.indexOf(a.id), ib = pref.indexOf(b.id);
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+  });
+};
+async function autoaiModels(key) {
+  try {
+    const r = await fetch(API + "/models", {
+      headers: { "User-Agent": "AuraCode", Authorization: "Bearer " + String(key || getKey()).trim() },
+      signal: AbortSignal.timeout(8000),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && Array.isArray(d.data)) return orderAutoaiModels(d.data.map((m) => ({ id: m.id, name: m.label || m.id })));
+  } catch { /* liste locale de secours */ }
+  return AUTOAI_MODELS.map((m) => ({ id: m.id, name: m.label }));
+}
+// ---------- Authentification AutoAI (produit de VTH AI) ----------
+// AutoAI utilise une clé de service (intégrée par défaut, surchargeable via AUTOAI_API_KEY).
+// Plus aucun OAuth VTH : VTH AI est down et l'ancien échange /api/auth/* ne répond plus.
 function openBrowser(url) {
   try {
     const plat = process.platform;
@@ -34,41 +71,10 @@ function openBrowser(url) {
     exec(cmd, { timeout: 10000 }, () => {});
   } catch { /* ignore */ }
 }
-// Résout un access token : mémoire -> fichier -> refresh via VPS.
-async function vthAccess() {
-  if (vthCurrent) return vthCurrent;
-  const v = loadVth();
-  if (v && v.access_token) { vthCurrent = v.access_token; return vthCurrent; }
-  if (v && v.refresh_token) return refreshVth();
-  return null;
-}
-let refreshP = null;
-async function refreshVth() {
-  if (refreshP) return refreshP;
-  refreshP = (async () => {
-    try {
-      const v = loadVth();
-      if (!v || !v.refresh_token) return null;
-      const r = await fetch(API + "/api/auth/refresh", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: v.refresh_token }),
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!j.access_token) { clearVth(); vthCurrent = null; return null; }
-      saveVth({ access_token: j.access_token, refresh_token: j.refresh_token || v.refresh_token, obtained_at: Date.now() });
-      vthCurrent = j.access_token;
-      return vthCurrent;
-    } catch { return null; }
-    finally { refreshP = null; }
-  })();
-  return refreshP;
-}
 // IMPORTANT : garder synchronisé avec cli/package.json (vérifié par scripts/build-exe.js)
-const getKey = () => (memApiKey || "").trim();
+const getKey = () => (AUTOAI_SERVICE_KEY || "").trim();
 
-// Migration sécurité : les tokens ne sont plus stockés sur disque.
-// Purge au démarrage (une fois) : clé config + vth.json oubliés.
+// Nettoyage des anciens tokens VTH (versions précédentes) au démarrage.
 function purgeStoredSecrets() {
   let wiped = false;
   try {
@@ -76,9 +82,10 @@ function purgeStoredSecrets() {
     if (cfg.apiKey) { delete cfg.apiKey; saveJson(CONFIG_FILE, cfg); wiped = true; }
   } catch { /* ignore */ }
   try {
-    if (fs.existsSync(VTH_FILE)) { fs.unlinkSync(VTH_FILE); wiped = true; }
+    const legacy = path.join(HOME, "vth.json");
+    if (fs.existsSync(legacy)) { fs.unlinkSync(legacy); wiped = true; }
   } catch { /* ignore */ }
-  if (wiped) console.log("Anciens tokens locaux supprimés (désormais : mémoire seule, login à chaque lancement).");
+  if (wiped) console.log("Anciens tokens locaux supprimés (AutoAI utilise sa clé de service).");
 }
 
 // Dossier d'installation à désinstaller (jamais le dossier projet courant).
@@ -175,26 +182,147 @@ async function selfUpdate(quiet = false) {
   return done();
 }
 
-async function api(pathname, body, key, method = "POST", signal = undefined) {
-  const doFetch = (k) => fetch(API + pathname, {
-    method,
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${k}` },
-    ...(method === "GET" ? {} : { body: JSON.stringify(body) }),
-    ...(signal ? { signal } : {}),
-  });
-  let res = await doFetch(isVthToken(key) && vthCurrent ? vthCurrent : key);
-  if (res.status === 401 && isVthToken(key) && !(signal && signal.aborted)) {
-    const fresh = await refreshVth();
-    if (fresh && fresh !== key) res = await doFetch(fresh);
+// Historique local des conversations (AutoAI est sans état : la mémoire vit ici).
+const CHAT_HISTORY_FILE = path.join(HOME, "chat-history.json");
+const localChatLoad = (sid) => {
+  try {
+    const all = loadJson(CHAT_HISTORY_FILE, {});
+    const arr = all[String(sid || "local")];
+    return Array.isArray(arr)
+      ? arr.slice(-24).map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content || "").slice(0, 4000) })).filter((m) => m.content)
+      : [];
+  } catch { return []; }
+};
+const localChatSave = (sid, msgs) => {
+  try {
+    const all = loadJson(CHAT_HISTORY_FILE, {});
+    all[String(sid || "local")] = (msgs || []).slice(-24).map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content || "").slice(0, 4000) }));
+    const keys = Object.keys(all);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 40))) delete all[k];
+    saveJson(CHAT_HISTORY_FILE, all);
+  } catch { /* ignore */ }
+};
+function localSessions() {
+  const map = sessionFile();
+  const all = loadJson(CHAT_HISTORY_FILE, {});
+  const seen = new Set();
+  const list = [];
+  for (const cwd of Object.keys(map)) {
+    const id = map[cwd];
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    list.push({ id, title: path.basename(cwd) || cwd });
   }
-  const data = await res.json().catch(() => ({}));
+  for (const id of Object.keys(all)) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    list.push({ id, title: "conversation" });
+  }
+  return list.map(({ id, title }) => ({
+    session_id: id, model: null, usage_percent: 0,
+    messages_used: Math.ceil(localChatLoad(id).length / 2), title,
+  }));
+}
+// Tronque sans casser le prompt système (premier message).
+function trimChatMessages(msgs, maxMsgs = 26, maxChars = 14000) {
+  if (!Array.isArray(msgs) || msgs.length <= 1) return msgs || [];
+  const sys = msgs[0] && msgs[0].role === "system" ? [msgs[0]] : [];
+  const rest = (sys.length ? msgs.slice(1) : msgs.slice()).slice(-maxMsgs);
+  while (rest.length > 1 && JSON.stringify(sys.concat(rest)).length > maxChars) rest.shift();
+  return sys.concat(rest);
+}
+// Appel AutoAI (compatible OpenAI) : /chat/completions.
+async function autoaiChat(body, key, signal) {
+  const b = body || {};
+  const sid = b.session_id || getSessionId() || "local";
+  let model = autoaiModel(b.model);
+  const hasHistory = Array.isArray(b.history) && b.history.length > 0;
+  const remember = !!b.remember;
+  const prior = remember && !hasHistory ? localChatLoad(sid) : [];
+  let messages = hasHistory
+    ? b.history
+      .map((h) => ({ role: h && (h.role === "system" || h.role === "assistant") ? h.role : "user", content: String((h && (h.content ?? h.text)) || "") }))
+      .filter((m) => m.content)
+    : prior.slice();
+  const lang = b.lang === "en" ? "English" : "français";
+  if (!messages.some((m) => m.role === "system")) {
+    messages.unshift({ role: "system", content: autoaiSystemPrompt(lang) });
+  }
+  if (b.message) messages.push({ role: "user", content: String(b.message) });
+  messages = trimChatMessages(messages);
+  const send = async (m) => {
+    const r = await fetch(API + "/chat/completions", {
+      method: "POST",
+      headers: { "User-Agent": "AuraCode", "Content-Type": "application/json", Authorization: "Bearer " + String(key || getKey()).trim() },
+      body: JSON.stringify({ model: m, messages }),
+      ...(signal ? { signal } : {}),
+    });
+    const d = await r.json().catch(() => ({}));
+    return { r, d };
+  };
+  let attempt = await send(model);
+  let usedModel = model;
+  // Si le modèle demandé n'est plus autorisé (pool AutoAI qui change), on bascule sur un modèle dispo.
+  if (!attempt.r.ok && (attempt.r.status === 403 || attempt.r.status === 404)) {
+    const m0 = String((attempt.d && attempt.d.error && attempt.d.error.message) || "");
+    if (/mod[eè]le|model/i.test(m0)) {
+      const alt = (await autoaiModels(key)).map((x) => x.id).find((id) => id && id !== model);
+      if (alt) { model = alt; usedModel = alt; attempt = await send(model); }
+    }
+  }
+  const res = attempt.r;
+  const data = attempt.d || {};
   if (!res.ok) {
-    const err = new Error(data.error || ("HTTP " + res.status));
+    const e = data && data.error && typeof data.error === "object" ? data.error : {};
+    const err = new Error(e.message || (typeof data.error === "string" ? data.error : "HTTP " + res.status));
     err.status = res.status;
-    err.data = data;
+    err.data = e;
     throw err;
   }
-  return data;
+  const choice = (Array.isArray(data.choices) && data.choices[0]) || {};
+  const msg = choice.message || {};
+  const reply = String(msg.content || "").trim();
+  const u = data.usage || {};
+  if (remember) localChatSave(sid, prior.concat([{ role: "user", content: String(b.message || "") }, { role: "assistant", content: reply }]));
+  return {
+    reply,
+    session_id: sid,
+    model: data.model || usedModel,
+    usage: { prompt_tokens: u.prompt_tokens || 0, completion_tokens: u.completion_tokens || 0, total_tokens: u.total_tokens || 0 },
+  };
+}
+// Routeur unique : garde les appels /api/* du CLI et les traduit pour AutoAI.
+async function api(pathname, body, key, method = "POST", signal = undefined) {
+  const k = String(key || getKey() || "").trim();
+  if (pathname === "/api/chat") return autoaiChat(body, k, signal);
+  if (pathname === "/api/sessions") {
+    if (method === "GET") return { sessions: localSessions() };
+    const id = crypto.randomBytes(8).toString("hex");
+    setSessionId(id);
+    return { session_id: id };
+  }
+  if (pathname === "/api/me") {
+    return { user_id: "autoai", sessions: localSessions().length, messages_used: 0, is_admin: false, provider: AUTOAI_PRODUCT };
+  }
+  if (String(pathname).startsWith("/api/quota/")) {
+    return { tokens_remaining: 0, token_limit: 0, usage_percent: 0, unlimited: true, provider: AUTOAI_PRODUCT };
+  }
+  if (pathname === "/api/models") {
+    return { models: await autoaiModels(k) };
+  }
+  if (pathname === "/api/image") {
+    const err = new Error("La génération d'images n'est pas disponible avec AutoAI.");
+    err.status = 501;
+    throw err;
+  }
+  if (pathname === "/api/admin/stats") {
+    const err = new Error("Réservé aux comptes admin VTH (indisponible avec AutoAI).");
+    err.status = 403;
+    throw err;
+  }
+  const err = new Error("Route inconnue : " + pathname);
+  err.status = 404;
+  throw err;
 }
 
 function sessionFile() { return loadJson(SESSIONS_FILE, {}); }
@@ -460,7 +588,7 @@ const TOOLS = {
   },
 };
 
-const SYSTEM = `Tu es AuraCode, un agent qui pilote DIRECTEMENT le PC de l'utilisateur via des outils. Ce n'est pas une simulation : quand tu émets un bloc outil, le programme l'exécute vraiment sur le PC puis te renvoie le résultat. Réponds en français, concis.
+const SYSTEM = `Tu es ${AURA_NAME}, l'agent IA d'AuraCode qui pilote DIRECTEMENT le PC de l'utilisateur via des outils. Ton nom est ${AURA_NAME} : si on te demande qui tu es ou comment tu t'appelles, réponds ${AURA_NAME}. Ce n'est pas une simulation : quand tu émets un bloc outil, le programme l'exécute vraiment sur le PC puis te renvoie le résultat. Réponds en français, concis.
 Pour agir, réponds UNIQUEMENT avec un bloc outil (une action à la fois) :
 <tool name="NOM">{"arg": "valeur"}</tool>
 Exemple : <tool name="write_file">{"path": "C:/Users/test.txt", "content": "coucou"}</tool>
@@ -483,8 +611,14 @@ function extractTool(text) {
   catch { return { name: m[1], args: {}, _raw: m[2] }; }
 }
 
-// La demande ressemble-t-elle à une action sur le PC ?
-const wantsAction = (t) => /\b(cré|cree|créer|creer|écris|ecris|écrire|ecrire|lis|lire|lisez|ouvre|ouvrir|ouvrez|exécute|execute|exécuter|lance|lancer|cherche|chercher|trouve|trouver|modifie|modifier|supprime|supprimer|renomme|déplace|copie|copier|fichier|dossier|script|programme|installe|télécharge)\b/i.test(t || "");
+// La demande ressemble-t-elle à une action sur le PC ? (pas une question ni une explication)
+const wantsAction = (t) => {
+  const s = String(t || "").trim();
+  if (!s) return false;
+  if (/\?\s*$/.test(s)) return false;
+  if (/^(comment|pourquoi|quel|quelle|qu'|est-ce|combien|où|qui|explique|dis[- ]moi|raconte|r[eé]sume|traduis|d[eé]cris)/i.test(s)) return false;
+  return /(^|[^a-z0-9])(cr[eé]|cr[eé]e|cr[eé]er|ecris|[eé]cris|[eé]crire|ecrire|lis|lire|lisez|ouvre|ouvrir|ouvrez|ex[eé]cute|ex[eé]cuter|lance|lancer|cherche|chercher|trouve|trouver|modifie|modifier|supprime|supprimer|renomme|d[eé]place|copie|copier|installe|t[eé]l[eé]charge)([^a-z0-9]|$)/i.test(s);
+};
 
 // Chronomètre de réflexion (onTick reçoit les secondes, ou null à la fin).
 async function timedCall(fn, onTick) {
@@ -509,11 +643,13 @@ async function agentTurn(prompt, key, model, effort, ui, lang = "fr") {
   const home = os.homedir();
   const preamble = SYSTEM + (() => { try { const pz = String(loadJson(CONFIG_FILE, {}).persona || "").trim().slice(0, 2000); return pz ? `\n\n[Persona utilisateur : ${pz}]` : ""; } catch { return ""; } })() + (() => { try { const a = auraFile().trim(); return a ? `\n\n[Mémoire projet (AURA.md) :\n${a}]` : ""; } catch { return ""; } })() + (() => { try { const sk = loadJson(CONFIG_FILE, {}).skill; if (!sk) return ""; const hit = listSkills().find((s) => s.id === sk); return hit ? `\n\n[Compétence active (${hit.id}) :\n${String(hit.text).slice(0, 2000)}]` : ""; } catch { return ""; } })() + `\n\n[Contexte PC : OS ${process.platform}, dossier actuel ${process.cwd()}, dossier perso ${home}, Bureau ${path.join(home, "Desktop")}. Accès COMPLET aux fichiers, chemins relatifs et absolus.]`;
   const callChat = async (sid, hist) =>
-    api("/api/chat", { message: prompt, session_id: sid, model, effort, lang, history: [{ role: "user", content: preamble }, ...hist] }, key, "POST", ui.signal);
+    api("/api/chat", { message: prompt, session_id: sid, model: autoaiModel(model), effort, lang, history: [{ role: "system", content: preamble }, ...hist] }, key, "POST", ui.signal);
 
   if (!sessionId) sessionId = await newSession(key, model);
-  const history = [];
-  let totalTime = 0, forced = 0;
+  // Mémoire locale (AutoAI est sans état) : on renvoie les derniers échanges visibles.
+  const prior = localChatLoad(sessionId);
+  const history = prior.slice();
+  let totalTime = 0, forced = 0, toolsRun = 0;
   for (let step = 0; step < 12; step++) {
     let data;
     const runOnce = async (sid) => {
@@ -540,15 +676,18 @@ async function agentTurn(prompt, key, model, effort, ui, lang = "fr") {
     if (!tool) {
       // Le modèle répond sans agir alors qu'on lui demande une action :
       // on le recadre (max 2 fois) au lieu d'afficher son refus.
-      if (wantsAction(userAsk) && forced < 2) {
+      if (wantsAction(userAsk) && forced < 2 && toolsRun === 0) {
         forced++;
         history.push({ role: "user", content: prompt }, { role: "assistant", content: reply });
         prompt = `NON. Tu as accès au PC via tes outils et tu DOIS agir maintenant. Réponds UNIQUEMENT par UN bloc outil utilisant le chemin demandé par l'utilisateur, exemple : <tool name="write_file">{"path": "CHEMIN", "content": "CONTENU"}</tool>. Pas d'excuses, pas de tutoriel Notepad, pas de lien image, juste le bloc outil.`;
         ui.sys("Le modèle hésite, je le recadre...", true);
         continue;
       }
-      ui.assistant(reply.trim());
+      const finalReply = reply.trim();
+      ui.assistant(finalReply);
       ui.sys(`réfléchi en ${totalTime.toFixed(1)}s`, true);
+      // On garde le déroulé complet (blocs outils + résultats) pour que le modèle sache ce qui a été fait.
+      localChatSave(sessionId, history.concat([{ role: "user", content: prompt }, { role: "assistant", content: finalReply }]));
       return;
     }
     if (!TOOLS[tool.name]) {
@@ -563,85 +702,11 @@ async function agentTurn(prompt, key, model, effort, ui, lang = "fr") {
     catch (e) { result = "Erreur outil : " + e.message; ok = false; }
     if (ui.tool) ui.tool(tool.name, ok, (Date.now() - t0) / 1000, result || "");
     else { ui.sys(`AuraCode exécute : ${tool.name}`, true); ui.sys((result || "").slice(0, 400)); }
+    toolsRun++;
     history.push({ role: "user", content: prompt }, { role: "assistant", content: reply });
     prompt = `Résultat de ${tool.name} :\n${result}\nContinue ta tâche (une action à la fois, ou réponds sans bloc outil si terminé).`;
   }
   ui.sys(`réfléchi en ${totalTime.toFixed(1)}s — limite de 12 étapes atteinte.`, true);
-}
-
-// Menu fléché pastel (choix au clavier)
-async function cmdLoginOAuth() {
-  const http = require("http");
-  const state = newState32();
-  let used = false;
-  let finish = null;
-  let timer = null;
-  const page = (title, body) => `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>${title}</title></head><body style="font-family:system-ui,sans-serif;background:#f5f2eb;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0"><div style="background:#fff;border-radius:16px;padding:40px 48px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.08);max-width:420px"><h1 style="margin:0 0 8px">AuraCode</h1><p style="color:#666">${body}</p></div></body></html>`;
-  const server = http.createServer(async (req, res) => {
-    try {
-      const u = new URL(req.url || "/", "http://127.0.0.1");
-      if (u.pathname === "/login") {
-        const authUrl = vthAuthorizeUrl(state);
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-        res.end(page("AuraCode — Connexion", `Connecte-toi avec ton compte VTH.<br><br><a href="${authUrl.replace(/&/g, "&amp;")}" style="display:inline-block;background:#c15f3c;color:#fff;padding:12px 28px;border-radius:10px;text-decoration:none;font-weight:600">Se connecter avec VTH</a>`));
-        return;
-      }
-      if (u.pathname === "/auracode/auth/callback") {
-        const st = u.searchParams.get("state") || "";
-        const code = u.searchParams.get("secretCode") || "";
-        const same = st.length > 0 && st.length === state.length && crypto.timingSafeEqual(Buffer.from(st), Buffer.from(state));
-        if (used || !same || !code) {
-          res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
-          res.end(page("Échec", "Session invalide ou expirée. Relance <code>auracode login</code> dans ton terminal."));
-          finish(null);
-          return;
-        }
-        used = true;
-        try {
-          const r = await fetch(API + "/api/auth/exchange", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ code }),
-          });
-          const j = await r.json().catch(() => ({}));
-          if (!j.access_token) throw new Error(j.error || ("HTTP " + r.status));
-          saveVth({ access_token: j.access_token, refresh_token: j.refresh_token || null, obtained_at: Date.now() });
-          vthCurrent = j.access_token;
-          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-          res.end(page("Connecté ✓", "Ton compte VTH est lié. Retourne dans ton terminal, c'est prêt."));
-          finish(true);
-        } catch (e) {
-          res.writeHead(502, { "Content-Type": "text/html; charset=utf-8" });
-          res.end(page("Échec", "Échange impossible : " + String((e && e.message) || e)));
-          finish(null);
-        }
-        return;
-      }
-      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-      res.end("?");
-    } catch {
-      try { res.writeHead(500); res.end("?"); } catch { /* ignore */ }
-    }
-  });
-  const ok = await new Promise((resolve) => {
-    finish = (v) => {
-      if (timer) clearTimeout(timer);
-      try { server.closeAllConnections(); } catch { /* ignore */ }
-      try { server.close(); } catch { /* ignore */ }
-      resolve(v);
-    };
-    timer = setTimeout(() => finish(null), 10 * 60 * 1000);
-    server.on("error", (e) => {
-      console.log("Port 3000 occupé ou réseau local bloqué (" + ((e && e.message) || e) + "). Libère le port puis réessaie.");
-      finish(null);
-    });
-    server.listen(AURA_LOGIN_PORT, "127.0.0.1", () => {
-      const url = `http://127.0.0.1:${AURA_LOGIN_PORT}/login`;
-      console.log("Ouvre cette page si le navigateur ne s'ouvre pas :\n" + url + "\n");
-      openBrowser(url);
-    });
-  });
-  return !!ok;
 }
 
 // Désinstallation propre : programme + entrée PATH, puis (option) données locales.

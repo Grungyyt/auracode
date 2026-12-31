@@ -1,6 +1,6 @@
 ﻿# AuraCode
 
-L'IA qui pilote ton PC — propulsée par le cloud VTH.
+L'IA qui pilote ton PC — propulsée par AutoAI, un produit de VTH AI.
 
 ## Installation (Windows, une commande)
 
@@ -36,13 +36,13 @@ auracode setup            # assistant d'installation pastel
 
 Dans l'interface : `/new` `/model` `/effort` `/quota` `/image` `/copy` `/export` `/theme` `/clear` `/help` — tape `/` pour les suggestions, `PgUp/PgDn` pour défiler.
 
+**F2** affiche l'API actuelle : **AutoAI** (raison : VTH AI est down). AutoAI est un produit de VTH AI.
+
 ## Première utilisation
 
-```powershell
-auracode login
-```
+Aucune connexion nécessaire : AuraCode utilise AutoAI (`https://autoai.vth-game.fun/v1`) avec une clé de service intégrée.
 
-Colle ta clé API (`ak-vth-...`) depuis `https://auth.vth-mc.fr/profile` (section Clés API IA).
+Pour utiliser une autre clé ou une autre URL : définis `AUTOAI_API_KEY` et/ou `AUTOAI_API_URL` dans ton environnement.
 
 ## Alternative (npm, tous OS avec Node 18+)
 
