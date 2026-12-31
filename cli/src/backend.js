@@ -225,6 +225,8 @@ function trimChatMessages(msgs, maxMsgs = 26, maxChars = 14000) {
   return sys.concat(rest);
 }
 // Appel AutoAI (compatible OpenAI) : /chat/completions.
+// Trace texte d'un appel d'outil (historique local + écho dans la conversation).
+const serializeTool = (name, args) => `<tool name="${name}">${JSON.stringify(args || {})}</tool>`;
 async function autoaiChat(body, key, signal) {
   const b = body || {};
   const sid = b.session_id || getSessionId() || "local";
@@ -275,10 +277,24 @@ async function autoaiChat(body, key, signal) {
   const choice = (Array.isArray(data.choices) && data.choices[0]) || {};
   const msg = choice.message || {};
   const reply = String(msg.content || "").trim();
+  // AutoAI peut répondre avec un bloc texte <tool name="...">...</tool> OU avec le
+  // format OpenAI `tool_calls` (content null) : on normalise les deux.
+  const rawCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : (msg.function_call ? [{ function: msg.function_call }] : []);
+  const toolCalls = rawCalls.map((tc) => {
+    const fn = (tc && tc.function) || {};
+    const name = String(fn.name || "").trim();
+    let args = fn.arguments;
+    if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = {}; } }
+    if (!args || typeof args !== "object" || Array.isArray(args)) args = {};
+    return name ? { name, args } : null;
+  }).filter(Boolean);
+  // Sans texte final, on garde une trace lisible de l'appel pour l'historique local.
+  const storedReply = reply || toolCalls.map((t) => serializeTool(t.name, t.args)).join("\n");
   const u = data.usage || {};
-  if (remember) localChatSave(sid, prior.concat([{ role: "user", content: String(b.message || "") }, { role: "assistant", content: reply }]));
+  if (remember) localChatSave(sid, prior.concat([{ role: "user", content: String(b.message || "") }, { role: "assistant", content: storedReply }]));
   return {
     reply,
+    tool_calls: toolCalls,
     session_id: sid,
     model: data.model || usedModel,
     usage: { prompt_tokens: u.prompt_tokens || 0, completion_tokens: u.completion_tokens || 0, total_tokens: u.total_tokens || 0 },
@@ -519,18 +535,22 @@ const TOOLS = {
   },
   exec: {
     desc: "Exécute une commande shell (demande confirmation). Args: {cmd}",
-    run: (args, ui) => new Promise(async (resolve) => {
-      ui.sys("$ " + args.cmd);
-      if (denyHit(ui, "exec")) return resolve(DENY_MSG("exec"));
+    run: async (args = {}, ui) => {
+      const cmd = [args.cmd, args.command, args.script].find((v) => typeof v === "string" && v.trim());
+      if (!cmd) return "Argument manquant : cmd (chaîne non vide).";
+      ui.sys("$ " + cmd);
+      if (denyHit(ui, "exec")) return DENY_MSG("exec");
       let okE = ui.permitted && ui.permitted("exec") ? true : await ui.confirm("Exécuter ?", !!(ui && ui.permit));
       if (okE === "always" && ui.permit) { ui.permit("exec"); okE = true; }
-      if (!okE) return resolve("Annulé par l'utilisateur.");
-      exec(args.cmd, { cwd: process.cwd(), timeout: 60000, maxBuffer: 1024 * 500 }, (err, stdout, stderr) => {
-        let out = (stdout || "") + (stderr ? "\n[stderr]\n" + stderr : "");
-        if (err && !out) out = "Erreur: " + err.message;
-        resolve(out.slice(0, 8000) || "(pas de sortie)");
+      if (!okE) return "Annulé par l'utilisateur.";
+      return new Promise((resolve) => {
+        exec(cmd, { cwd: process.cwd(), timeout: 60000, maxBuffer: 1024 * 500 }, (err, stdout, stderr) => {
+          let out = (stdout || "") + (stderr ? "\n[stderr]\n" + stderr : "");
+          if (err && !out) out = "Erreur: " + err.message;
+          resolve(out.slice(0, 8000) || "(pas de sortie)");
+        });
       });
-    }),
+    },
   },
   search: {
     desc: "Cherche un texte dans les fichiers. Args: {pattern, path?}",
@@ -610,7 +630,8 @@ const wantsAction = (t) => {
   if (!s) return false;
   if (/\?\s*$/.test(s)) return false;
   if (/^(comment|pourquoi|quel|quelle|qu'|est-ce|combien|où|qui|explique|dis[- ]moi|raconte|r[eé]sume|traduis|d[eé]cris)/i.test(s)) return false;
-  return /(^|[^a-z0-9])(cr[eé]|cr[eé]e|cr[eé]er|ecris|[eé]cris|[eé]crire|ecrire|lis|lire|lisez|ouvre|ouvrir|ouvrez|ex[eé]cute|ex[eé]cuter|lance|lancer|cherche|chercher|trouve|trouver|modifie|modifier|supprime|supprimer|renomme|d[eé]place|copie|copier|installe|t[eé]l[eé]charge)([^a-z0-9]|$)/i.test(s);
+  if (/^code\b/i.test(s)) return true;
+  return /(^|[^a-zA-Z0-9\u00C0-\u017F])(coder|programmer|cr[eé]|cr[eé]e|cr[eé]er|ecris|[eé]cris|[eé]crire|ecrire|lis|lire|lisez|ouvre|ouvrir|ouvrez|ex[eé]cute|ex[eé]cuter|lance|lancer|cherche|chercher|trouve|trouver|modifie|modifier|supprime|supprimer|renomme|d[eé]place|copie|copier|installe|t[eé]l[eé]charge|g[eé]n[eè]re|g[eé]n[eé]rer|construis|construire|d[eé]veloppe|d[eé]velopper|ajoute|ajouter|corrige|corriger)([^a-zA-Z0-9\u00C0-\u017F]|$)/i.test(s);
 };
 
 // Chronomètre de réflexion (onTick reçoit les secondes, ou null à la fin).
@@ -642,41 +663,63 @@ async function agentTurn(prompt, key, model, effort, ui, lang = "fr") {
   // Mémoire locale (AutoAI est sans état) : on renvoie les derniers échanges visibles.
   const prior = localChatLoad(sessionId);
   const history = prior.slice();
-  let totalTime = 0, forced = 0, toolsRun = 0;
+  let totalTime = 0, forced = 0, toolsRun = 0, emptyReply = 0;
+  let queued = []; // autres tool_calls d'une même réponse AutoAI, exécutés à la suite
   for (let step = 0; step < 12; step++) {
-    let data;
-    const runOnce = async (sid) => {
-      const r = await timedCall(
-        () => callChat(sid, history),
-        (sec) => ui.thinking(sec)
-      );
-      totalTime += r.elapsed;
-      return r.data;
-    };
-    try {
-      data = await runOnce(sessionId);
-    } catch (e) {
-      if ((e && e.name === "AbortError") || (ui.cancelled && ui.cancelled())) { ui.sys("Interrompu (Échap)."); return; }
-      if (e.status === 404 && /session/i.test(e.message)) {
-        sessionId = await newSession(key, model);
+    let data = null;
+    if (!queued.length) {
+      const runOnce = async (sid) => {
+        const r = await timedCall(
+          () => callChat(sid, history),
+          (sec) => ui.thinking(sec)
+        );
+        totalTime += r.elapsed;
+        return r.data;
+      };
+      try {
         data = await runOnce(sessionId);
-      } else throw e;
-    } finally {
-      ui.thinking(null);
+      } catch (e) {
+        if ((e && e.name === "AbortError") || (ui.cancelled && ui.cancelled())) { ui.sys("Interrompu (Échap)."); return; }
+        if (e.status === 404 && /session/i.test(e.message)) {
+          sessionId = await newSession(key, model);
+          data = await runOnce(sessionId);
+        } else throw e;
+      } finally {
+        ui.thinking(null);
+      }
     }
-    const reply = data.reply || "";
-    const tool = extractTool(reply);
+    const reply = data ? (data.reply || "") : "";
+    // AutoAI renvoie parfois l'outil au format OpenAI (data.tool_calls), parfois en bloc texte.
+    const nativeCalls = data && Array.isArray(data.tool_calls) ? data.tool_calls : [];
+    let call = null;
+    if (queued.length) call = queued.shift();
+    else if (nativeCalls.length) {
+      call = nativeCalls[0];
+      if (nativeCalls.length > 1) queued = nativeCalls.slice(1);
+    }
+    const tool = call || extractTool(reply);
+    const echo = call ? `${reply ? reply + "\n" : ""}${serializeTool(call.name, call.args)}` : reply;
     if (!tool) {
+      const finalReply = reply.trim();
+      if (!finalReply) {
+        if (emptyReply < 1) {
+          emptyReply++;
+          history.push({ role: "user", content: prompt });
+          prompt = "Ta réponse précédente était vide. Réponds maintenant à la demande de l'utilisateur.";
+          continue;
+        }
+        ui.sys("Aura n'a renvoyé aucune réponse. Réessaie ta demande.", true);
+        return;
+      }
       // Le modèle répond sans agir alors qu'on lui demande une action :
       // on le recadre (max 2 fois) au lieu d'afficher son refus.
       if (wantsAction(userAsk) && forced < 2 && toolsRun === 0) {
         forced++;
         history.push({ role: "user", content: prompt }, { role: "assistant", content: reply });
         prompt = `NON. Tu as accès au PC via tes outils et tu DOIS agir maintenant. Réponds UNIQUEMENT par UN bloc outil utilisant le chemin demandé par l'utilisateur, exemple : <tool name="write_file">{"path": "CHEMIN", "content": "CONTENU"}</tool>. Pas d'excuses, pas de tutoriel Notepad, pas de lien image, juste le bloc outil.`;
-        ui.sys("Le modèle hésite, je le recadre...", true);
+        ui.sys("Aura hésite, je la recadre...", true);
         continue;
       }
-      const finalReply = reply.trim();
       ui.assistant(finalReply);
       ui.sys(`réfléchi en ${totalTime.toFixed(1)}s`, true);
       // On garde le déroulé complet (blocs outils + résultats) pour que le modèle sache ce qui a été fait.
@@ -684,7 +727,7 @@ async function agentTurn(prompt, key, model, effort, ui, lang = "fr") {
       return;
     }
     if (!TOOLS[tool.name]) {
-      history.push({ role: "user", content: prompt }, { role: "assistant", content: reply });
+      history.push({ role: "user", content: prompt }, { role: "assistant", content: echo });
       prompt = `Outil inconnu "${tool.name}". Outils valides : ${Object.keys(TOOLS).join(", ")}. Continue.`;
       ui.sys(`outil inconnu : ${tool.name}, je demande autre chose...`, true);
       continue;
@@ -696,7 +739,7 @@ async function agentTurn(prompt, key, model, effort, ui, lang = "fr") {
     if (ui.tool) ui.tool(tool.name, ok, (Date.now() - t0) / 1000, result || "");
     else { ui.sys(`AuraCode exécute : ${tool.name}`, true); ui.sys((result || "").slice(0, 400)); }
     toolsRun++;
-    history.push({ role: "user", content: prompt }, { role: "assistant", content: reply });
+    history.push({ role: "user", content: prompt }, { role: "assistant", content: echo });
     prompt = `Résultat de ${tool.name} :\n${result}\nContinue ta tâche (une action à la fois, ou réponds sans bloc outil si terminé).`;
   }
   ui.sys(`réfléchi en ${totalTime.toFixed(1)}s — limite de 12 étapes atteinte.`, true);

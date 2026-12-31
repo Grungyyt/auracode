@@ -2,7 +2,7 @@
 // Bundlé : symboles partagés fournis par shared.js (même portée finale).
 
 function adLine(W) {
-  const txt = "✨ Propulsé par AutoAI, un produit de VTH AI — /model pour choisir !";
+  const txt = "✨ Propulsé par AutoAI, un produit de VTH AI — Aura à ton service !";
   const pad = " ".repeat(Math.max(0, Math.floor((W - txt.length) / 2)));
   return pad + P.bold + P.butter + txt + P.reset;
 }
@@ -228,39 +228,32 @@ function choose(prompt, options) {
 async function cmdSetup() {
   console.clear();
   pastelBox("Bienvenue dans AuraCode — installation", [
-    pastel("sky", "Configuration en 3 étapes, couleurs pastel incluses."),
+    pastel("sky", "Configuration en 2 étapes, couleurs pastel incluses."),
     "",
   ]);
   // 1. AutoAI : clé de service intégrée (produit de VTH AI), aucune saisie nécessaire.
-  console.log("\n" + pastel("lavender", `◆ Étape 1/3 — ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR}) : clé de service intégrée`));
+  console.log("\n" + pastel("lavender", `◆ Étape 1/2 — ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR}) : clé de service intégrée`));
   console.log(pastel("sky", `  API : ${API}`));
   const key = getKey();
   if (!key) { console.log(pastel("pink", "Clé AutoAI absente, installation annulée.")); return; }
 
-  // 2. Modèle AutoAI (liste live du serveur, sinon liste locale)
+  // 2. Effort (avec temps et coût visibles). Aucun nom de modèle affiché : l'IA s'appelle Aura.
   console.log("");
-  const liveModels = await autoaiModels(key);
-  const modelChoices = (liveModels.length ? liveModels : AUTOAI_MODELS).map((m) => ({ value: m.id, label: m.name || m.id, desc: "" }));
-  let model = modelChoices[0] ? modelChoices[0].value : AUTOAI_DEFAULT_MODEL;
   let effort = "middle";
   if (process.stdin.isTTY) {
-    model = await choose("Étape 2/3 — Choisis ton modèle AutoAI", modelChoices);
-    if (!model) { console.log("Annulé."); return; }
-
-    // 3. Effort (avec temps et coût visibles)
-    console.log("");
-    effort = (await choose("Étape 3/3 — Niveau de réflexion", [
+    effort = (await choose("Étape 2/2 — Niveau de réflexion", [
       { value: "low", label: "Low", desc: "~5-10s • 256 tokens • coût x1 • réponses courtes" },
       { value: "middle", label: "Middle", desc: "~15-30s • 512 tokens • coût x1 • équilibré" },
       { value: "high", label: "High", desc: "~1-2 min • 1024 tokens • coût x1.5 • détaillé" },
       { value: "xhigh", label: "XHigh", desc: "~2-4 min • 1536 tokens • coût x2 • réflexion maximale" },
     ])) || "middle";
   } else {
-    console.log(pastel("sky", `  Mode non interactif : modèle ${model}, effort ${effort}.`));
+    console.log(pastel("sky", `  Mode non interactif : effort ${effort}.`));
   }
 
   const cfg = loadJson(CONFIG_FILE, {});
-  cfg.model = model; cfg.effort = effort;
+  if (!cfg.model) cfg.model = AUTOAI_DEFAULT_MODEL;
+  cfg.effort = effort;
   saveJson(CONFIG_FILE, cfg);
 
   console.log("\n" + pastel("sky", "◆ Test d'AutoAI..."));
@@ -273,7 +266,7 @@ async function cmdSetup() {
     return;
   }
   pastelBox("Installation terminée ✓", [
-    `Modèle par défaut : ${pastel("lemon", model)}   Effort : ${pastel("lemon", effort)}`,
+    `${AURA_NAME} est prête — effort : ${pastel("lemon", effort)}`,
     "",
     "Lance " + P.bold + "auracode" + P.reset + " pour discuter avec ton PC.",
   ]);
@@ -282,7 +275,6 @@ async function cmdSetup() {
 // ---------- Commandes slash (avec autocomplétion) ----------
 const COMMANDS = [
   { name: "/new", desc: "Nouvelle conv" },
-  { name: "/model", desc: "Voir / changer de modèle", values: AUTOAI_MODELS.map((m) => m.id) },
   { name: "/effort", desc: "Voir / changer l'effort", values: ["low", "middle", "high", "xhigh"] },
   { name: "/lang", desc: "Langue des réponses", values: ["fr", "en"] },
   { name: "/theme", desc: "Thème de couleur", values: ["pastel", "sunset", "ocean", "mono", "opencode"] },
@@ -291,7 +283,7 @@ const COMMANDS = [
   { name: "/retry", desc: "Relancer la dernière réponse" },
   { name: "/compact", desc: "Garder les N derniers blocs (/compact 20)" },
   { name: "/stats", desc: "Stats de la session" },
-  { name: "/doctor", desc: "Diagnostic connexion / modèles" },
+  { name: "/doctor", desc: "Diagnostic connexion" },
   { name: "/quota", desc: "Afficher ton quota global" },
   { name: "/image", desc: "Générer une image : /image <texte>" },
   { name: "/image13", desc: "Image flagship : /image13 <texte>" },
@@ -320,7 +312,6 @@ const COMMANDS = [
   { name: "/todos", desc: "Voir les tâches" },
   { name: "/todook", desc: "Cocher : /todook <n>" },
   { name: "/tododel", desc: "Supprimer : /tododel <n>" },
-  { name: "/models", desc: "Modèles du serveur" },
   { name: "/ping", desc: "Latence API" },
   { name: "/top", desc: "Gros fichiers du dossier" },
   { name: "/find", desc: "Chercher dans l'historique" },
@@ -338,7 +329,6 @@ const COMMANDS = [
   { name: "/conv", desc: "Conversations serveur (modale)" },
   { name: "/review", desc: "Relit du code : /review [fichier]" },
   { name: "/persona", desc: "Instructions perso : /persona <texte>" },
-  { name: "/compare", desc: "2 modèles, 1 question" },
   { name: "/head", desc: "Début de fichier : /head [n] <f>" },
   { name: "/tail", desc: "Fin de fichier : /tail [n] <f>" },
   { name: "/wc", desc: "Lignes/mots : /wc <f>" },
@@ -598,7 +588,6 @@ class Screen {
       " " + l3,
       "",
       " API : " + String(API).replace(/^https?:\/\//, ""),
-      " Modèle : " + String(this.state.model || ""),
     ];
     while (rows.length < h - 1) rows.push("");
     rows.push("F2 fermer");
@@ -625,7 +614,7 @@ class Screen {
       ` conv ${(getSessionId() || "—").slice(0, 8)} • ${me.sessions ?? "?"} locale(s)`,
       ` msgs ${this.messages.length}`,
       ` quota ${String(this.quotaText || "?").slice(0, Math.max(8, sbW - 9))}`,
-      ` ${this.state.model} • ${this.state.effort} • ${this.state.lang || "fr"}`,
+      ` ${AURA_NAME} • ${this.state.effort} • ${this.state.lang || "fr"}`,
       ` thème ${this.state.theme || "pastel"} • v${PKG.version}`,
       ` accès ${keyType}`,
     ];
@@ -662,7 +651,7 @@ class Screen {
       const id = String(s.session_id || "?").slice(0, 8);
       const mark = s.session_id && s.session_id === cur ? "●" : " ";
       const pct = Math.max(0, Math.min(100, Number(s.usage_percent) || 0));
-      rows.push(`${mark}${i + 1} ${id} ${vbar(pct, 5)} ${String(s.model || "").slice(0, 8)}`.slice(0, sbW));
+      rows.push(`${mark}${i + 1} ${id} ${vbar(pct, 5)}`.slice(0, sbW));
     }
     while (rows.length < h - 1) rows.push("");
     rows.push("Alt+n • Échap fermer".slice(0, sbW));
@@ -774,8 +763,7 @@ class Screen {
         continue;
       }
       const mine = m.role === "user";
-      const mm = String((this.state && this.state.model) || "");
-      const nameColor = mine ? P.sky : mm.includes("1.3") ? P.butter : /code/i.test(mm) ? P.aqua : P.mint;
+      const nameColor = mine ? P.sky : P.mint;
       const border = mine ? P.pink : P.mint;
       const segParts = [];
       if (!mine) {
@@ -859,7 +847,7 @@ class Screen {
         `Tape ton message + ${kbd("Entrée")}  •  ${kbd("/")} commandes  •  ${kbd("Ctrl+P")} palette`,
         `${kbd("@fichier")} joint un fichier  •  ${kbd("F1")} aide  •  ${kbd("F2")} API`,
         "",
-        P.dim + `${this.state.model} • ${this.state.effort} • ${this.state.lang || "fr"}` + P.reset,
+        P.dim + `${AURA_NAME} • ${this.state.effort} • ${this.state.lang || "fr"}` + P.reset,
       ];
       const ws = Math.max(0, Math.floor((viewH - wRow.length) / 2));
       wRow.forEach((r, i) => {
@@ -909,7 +897,7 @@ class Screen {
     const HB = "\x1b[48;2;38;36;34m";
     const HF = "\x1b[38;2;216;210;196m";
     const sid8 = (getSessionId() || "").slice(0, 8);
-    let mid = `${sid8 ? sid8 + "  " : ""}${this.state.model} • ${this.state.effort}`;
+    let mid = `${sid8 ? sid8 + "  " : ""}${AURA_NAME} • ${this.state.effort}`;
     const barV = this.quotaPct > 0 ? vbar(this.quotaPct, 8).split(P.reset).join(P.reset + HB + HF) : "";
     let right = ((this.quotaText || "") + (barV ? " " + stripAnsi(barV) : "")).trim();
     let maxMid = W - 11 - 3 - right.length - 1;
@@ -985,7 +973,7 @@ class Screen {
     } else if (this.typeTimer) {
       sL = "Aura écrit" + "●".repeat(1 + (Math.floor(Date.now() / 400) % 3));
     } else {
-      sL = `${this.state.model} • ${this.state.effort} • ${this.state.lang || "fr"}`;
+      sL = `${AURA_NAME} • ${this.state.effort} • ${this.state.lang || "fr"}`;
     }
     const rParts = [];
     if (this.timer) {

@@ -72,34 +72,14 @@ async function runTUI(state, updateAvailable) {
             screen.render();
           } catch (e) { screen.sys("Erreur : " + e.message); }
           return;
-        case "model":
-          if (!arg) {
-            const live = await autoaiModels(state.key);
-            const choices = (live.length ? live : AUTOAI_MODELS).map((m) => ({ label: `${m.id} — ${m.name || ""}${m.id === state.model ? "  ● actuel" : ""}`, value: m.id }));
-            screen.openModal("Modèle AutoAI", choices, (v) => {
-              if (!v) { screen.render(); return; }
-              state.model = v; saveCfg();
-              discordPresence(v, state.effort);
-              screen.sys("Modèle : " + v);
-              screen.render();
-            });
-            return;
-          }
-          {
-            const live = (await autoaiModels(state.key)).map((m) => m.id);
-            const ids = live.length ? live : AUTOAI_MODELS.map((m) => m.id);
-            if (!ids.includes(autoaiModel(arg))) { screen.sys("Modèle inconnu. Valides : " + ids.join(", ")); return; }
-          }
-          state.model = autoaiModel(arg); saveCfg();
-          discordPresence(state.model, state.effort);
-          screen.sys("Modèle : " + state.model);
-          screen.render();
+        case "model": case "models": case "compare":
+          screen.sys(`${AURA_NAME} est propulsée par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR}) — rien à régler.`);
           return;
         case "effort":
           if (!arg) {
             pickModal("Effort", EFFORTS, state.effort, (v) => {
               state.effort = v; saveCfg();
-              discordPresence(state.model, v);
+              discordPresence(AURA_NAME, v);
               screen.sys("Effort : " + v);
               screen.render();
             });
@@ -107,7 +87,7 @@ async function runTUI(state, updateAvailable) {
           }
           if (!EFFORTS.includes(arg)) { screen.sys("Effort inconnu. Valides : " + EFFORTS.join(", ")); return; }
           state.effort = arg; saveCfg();
-          discordPresence(state.model, arg);
+          discordPresence(AURA_NAME, arg);
           screen.sys("Effort : " + arg);
           screen.render();
           return;
@@ -269,18 +249,13 @@ async function runTUI(state, updateAvailable) {
           const bots = screen.messages.filter((m) => m.role === "assistant").length;
           const tools = screen.messages.filter((m) => m.role === "tool").length;
           screen.sys(`Session ${(getSessionId() || "—").slice(0, 8)} • ${screen.messages.length} blocs (${users} toi / ${bots} Aura / ${tools} outils)`);
-          screen.sys(`${state.model} • ${state.effort} • ${state.lang || "fr"} • ${screen.quotaText || "quota ?"}`);
+          screen.sys(`${AURA_NAME} • ${state.effort} • ${state.lang || "fr"} • ${screen.quotaText || "quota ?"}`);
           return;
         }
         case "doctor": {
           screen.busy = true; screen.render();
           const ok = await autoaiHealth(8000);
           screen.sys(ok ? `API ${API} (${AUTOAI_PRODUCT}, produit de ${AUTOAI_VENDOR}) : OK` : `API ${API} (${AUTOAI_PRODUCT}) : injoignable`);
-          try {
-            const ms = await api("/api/models", null, state.key, "GET");
-            const arr = ms.models || [];
-            screen.sys("Modèles : " + (arr.map((m) => m.id || m).join(", ") || "?"));
-          } catch (e) { screen.sys("Modèles : ? (" + e.message + ")"); }
           screen.sys("Clé : " + (state.key ? "présente" : "absente"));
           screen.sys(`Node ${process.version} • ${process.platform} • ${process.cwd()}`);
           screen.sys(`Build : ${buildId()} (vérifie quel code tourne vraiment)`);
@@ -579,14 +554,6 @@ async function runTUI(state, updateAvailable) {
           screen.sys("Supprimé : " + String(gone.text).slice(0, 80));
           return;
         }
-        case "models": {
-          try {
-            const d = await api("/api/models", null, state.key, "GET");
-            const arr = Array.isArray(d) ? d : d.models || [];
-            screen.tool("modèles", true, null, arr.map((m) => `${m.id || m} — ${m.name || ""}${m.loaded === false ? " (absent)" : ""}`.trim()).join("\n") || "Aucun.");
-          } catch (e) { screen.tool("modèles", false, null, e.message); }
-          return;
-        }
         case "ping": {
           try {
             const t0 = Date.now();
@@ -857,7 +824,7 @@ async function runTUI(state, updateAvailable) {
           return;
         }
         case "prompt": {
-          screen.sys("Protocole envoyé au modèle :");
+          screen.sys("Protocole envoyé à " + AURA_NAME + " :");
           SYSTEM.split("\n").forEach((l) => screen.sys(l.trim() ? l : " "));
           return;
         }
@@ -1143,7 +1110,7 @@ async function runTUI(state, updateAvailable) {
             setSessionId(s.session_id);
             if (s.model) { state.model = s.model; saveCfg(); }
             await screen.refreshQuota();
-            screen.sys(`Reprise : ${String(s.session_id).slice(0, 8)} • ${s.model || "?"} • ${(s.title || "").slice(0, 40)}`);
+            screen.sys(`Reprise : ${String(s.session_id).slice(0, 8)}${s.title ? " • " + String(s.title).slice(0, 40) : ""}`);
             screen.render();
           } catch (e) { screen.sys("Erreur : " + e.message); }
           return;
@@ -1180,7 +1147,7 @@ async function runTUI(state, updateAvailable) {
         case "cost": {
           const tok = sessionSpend(screen.messages || []);
           const q = screen.quotaText ? ` · ${screen.quotaText}` : "";
-          screen.sys(`Coût session : ~${tok} tok estimés (${state.model}, effort ${state.effort})${q}`);
+          screen.sys(`Coût session : ~${tok} tok estimés (${AURA_NAME}, effort ${state.effort})${q}`);
           return;
         }
         case "skill": {
@@ -1246,7 +1213,7 @@ async function runTUI(state, updateAvailable) {
           screen.sys("Discord RPC : " + (st.connected ? "connecté au pipe " + st.pipe : "déconnecté"));
           screen.sys("Discord RPC : " + (st.ready ? "READY (présence active)" : "pas de READY (Discord fermé ou appli invalide)"));
           screen.sys("Application ID : " + st.clientId);
-          screen.sys("Tape /model pour changer de modèle (présence Discord mise à jour).");
+          screen.sys(`Présence Discord : ${AURA_NAME} • effort ${state.effort}`);
           screen.render();
           return;
         }
@@ -1816,7 +1783,7 @@ async function runTUI(state, updateAvailable) {
           if (!list.length) { screen.sys("Aucune conversation. /new pour commencer."); return; }
           screen.openModal("Conversations", [
             { label: "＋ Nouvelle conversation", value: "__new" },
-            ...list.map((s) => ({ label: `${String(s.session_id).slice(0, 8)} • ${s.model || "?"} • ${s.messages_used || 0} msgs — ${(s.title || "").slice(0, 30)}`, value: s.session_id })),
+            ...list.map((s) => ({ label: `${String(s.session_id).slice(0, 8)} • ${s.messages_used || 0} msgs — ${(s.title || "").slice(0, 30)}`, value: s.session_id })),
           ], async (v) => {
             if (!v) { screen.render(); return; }
             try {
@@ -1862,29 +1829,6 @@ async function runTUI(state, updateAvailable) {
           if (arg.toLowerCase() === "off") { delete cfg.persona; saveJson(CONFIG_FILE, cfg); screen.sys("Persona effacée."); return; }
           cfg.persona = arg.slice(0, 2000); saveJson(CONFIG_FILE, cfg);
           screen.sys("Persona enregistrée (appliquée à chaque demande).");
-          return;
-        }
-        case "compare": {
-          if (!arg) { screen.sys("Usage : /compare <question>"); return; }
-          screen.busy = true; screen.render();
-          try {
-            let sid = getSessionId();
-            if (!sid) sid = await newSession(state.key, state.model);
-            const liveM = (await autoaiModels(state.key)).map((m) => m.id);
-            const mA = liveM.includes(AUTOAI_DEFAULT_MODEL) ? AUTOAI_DEFAULT_MODEL : (liveM[0] || AUTOAI_DEFAULT_MODEL);
-            const mB = liveM.find((id) => id !== mA) || mA;
-            screen.sys(`J'interroge ${mA} et ${mB}...`);
-            const [a, b] = await Promise.all([
-              api("/api/chat", { message: arg, session_id: sid, model: mA, effort: "middle" }, state.key),
-              api("/api/chat", { message: arg, session_id: sid, model: mB, effort: "middle" }, state.key),
-            ]);
-            screen.sys("— " + mA + " :");
-            screen.assistant(String(a.reply || "").trim());
-            screen.sys("— " + mB + " :");
-            screen.assistant(String(b.reply || "").trim());
-            await screen.refreshQuota();
-          } catch (e) { screen.sys("Erreur : " + e.message); }
-          screen.busy = false; screen.render();
           return;
         }
         case "feux-artifice-test":
@@ -2045,7 +1989,7 @@ async function runTUI(state, updateAvailable) {
     const ms = (Date.now() - t0) / 1000;
     for (let i = screen.messages.length - 1; i >= 0; i--) {
       const m = screen.messages[i];
-      if (m.role === "assistant" && !m.meta) { m.meta = { ms, tok: Math.max(1, Math.round((m.text || "").length / 4)) }; break; }
+      if (m.role === "assistant" && !m.meta) { m.meta = { ms, tok: Math.max(1, Math.round((m.full || m.text || "").length / 4)) }; break; }
       if (m.role === "user") break;
     }
     screen.busy = false;
@@ -2063,7 +2007,7 @@ async function runTUI(state, updateAvailable) {
     } catch { /* silencieux */ }
   }, 30 * 60 * 1000);
   if (updTimer.unref) updTimer.unref();
-  screen.sys(`Modèle ${state.model} • effort ${state.effort} • dossier ${process.cwd()}`);
+  screen.sys(`${AURA_NAME} • effort ${state.effort} • dossier ${process.cwd()}`);
   screen.sys("Tape / pour voir les commandes. Les réponses s'affichent ici en direct.");
   screen.busy = true;
   await screen.refreshQuota();
@@ -2079,7 +2023,7 @@ async function main() {
   let args = process.argv.slice(2);
   if (args.includes("--version") || args.includes("-v")) { console.log(`${PKG.version} (build ${buildId()})`); return; }
   if (args.includes("--help") || args.includes("-h")) {
-    console.log(`AuraCode v${PKG.version} — propulsé par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR})\n\nUsage:\n  auracode              Démarre l'assistant (intro + chat)\n  auracode setup          Écran d'installation pastel (modèle, effort)\n  auracode login          Vérifie AutoAI (sans connexion VTH)\n  auracode logout         Indique comment changer de clé AutoAI\n  auracode new            Nouvelle conversation\n  auracode update         Met à jour le .exe (Windows)\n  auracode uninstall      Désinstalle (confirmation, données effacées)\n  auracode --model X      Modèle (${AUTOAI_MODELS.map((m) => m.id).join(", ")})\n  auracode --effort X     Effort (low, middle, high, xhigh)\n  auracode "question"       Réponse unique sans ouvrir l'interface\n  auracode -p "question" [--output-format=json]  Réponse directe scriptable (pipe/CI)\n  Plein écran : F2 = API actuelle • /new /model /effort /lang /sessions /conv /resume /retry /bash /read /run /write /mkdir /touch /init /rewind /cost /skill /auto /permissions /reach /doctor /stats /quota /image /copy /export /theme /update /clear /help (/tape /help pour tout voir, !cmd = shell direct, Ctrl+O = switch conv)\n`);
+    console.log(`AuraCode v${PKG.version} — propulsé par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR})\n\nUsage:\n  auracode              Démarre l'assistant (intro + chat)\n  auracode setup          Écran d'installation pastel (effort)\n  auracode login          Vérifie AutoAI (sans connexion VTH)\n  auracode logout         Indique comment changer de clé AutoAI\n  auracode new            Nouvelle conversation\n  auracode update         Met à jour le .exe (Windows)\n  auracode uninstall      Désinstalle (confirmation, données effacées)\n  auracode --effort X     Effort (low, middle, high, xhigh)\n  auracode "question"       Réponse unique sans ouvrir l'interface\n  auracode -p "question" [--output-format=json]  Réponse directe scriptable (pipe/CI)\n  Plein écran : F2 = API actuelle • /new /effort /lang /sessions /conv /resume /retry /bash /read /run /write /mkdir /touch /init /rewind /cost /skill /auto /permissions /reach /doctor /stats /quota /image /copy /export /theme /update /clear /help (/tape /help pour tout voir, !cmd = shell direct, Ctrl+O = switch conv)\n`);
     return;
   }
   purgeStoredSecrets();
@@ -2146,8 +2090,10 @@ async function main() {
     try {
       if (!sid) sid = await newSession(key, model);
       const d = await api("/api/chat", { message: q, session_id: sid, model, effort, remember: true }, key);
-      if (printMode && outFormat === "json") console.log(JSON.stringify({ model, effort, session_id: sid, answer: (d.reply || "").trim() }));
-      else console.log("\n" + (d.reply || "").trim() + "\n");
+      const tc = Array.isArray(d.tool_calls) && d.tool_calls.length ? d.tool_calls[0] : null;
+      const answer = (d.reply || "").trim() || (tc ? `Action demandée : ${tc.name}. Lance auracode en plein écran pour l'exécuter.` : "(réponse vide d'AutoAI — réessaie)");
+      if (printMode && outFormat === "json") console.log(JSON.stringify({ effort, session_id: sid, answer }));
+      else console.log("\n" + answer + "\n");
     } catch (e) {
       const er = e.data || {};
       console.log(er.quota_exceeded ? (er.error || "Quota épuisé.") : "Erreur (" + (e.status || "?") + ") : " + e.message);
@@ -2200,103 +2146,6 @@ async function main() {
   await runTUI(state, updateAvailable);
   return;
 
-  /* --- Ancien mode ligne (conservé, inactif) ---
-  console.log(`Modèle ${pastel("lemon", model)} • effort ${pastel("lemon", effort)} • dossier ${process.cwd()}`);
-  console.log("Écris ta demande (exit pour quitter, /help pour les commandes).\n");
-
-  const MODELS = ["aura-1.1", "aura-1.1-code"];
-  const EFFORTS = ["low", "middle", "high", "xhigh"];
-  const saveCfg = (patch) => {
-    const cfg = loadJson(CONFIG_FILE, {});
-    Object.assign(cfg, patch);
-    saveJson(CONFIG_FILE, cfg);
-  };
-
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const askPrompt = () => new Promise((res) => rl.question("> ", res));
-  for (;;) {
-    const line = (await askPrompt()).trim();
-    if (!line) continue;
-    if (/^(exit|quit|q)$/i.test(line)) break;
-    if (line === "/help") {
-      console.log(`
-Commandes :
-  /new              Nouvelle conversation
-  /model [X]        Voir/Changer de modèle (aura-1.1, aura-1.1-code)
-  /effort [X]       Voir/Changer l'effort (low, middle, high, xhigh)
-  /quota            Afficher ton quota global
-  /image <texte>    Générer une image
-  exit              Quitter
-`);
-      continue;
-    }
-    if (line === "/new") {
-      try { console.log("Nouvelle conversation : " + await newSession(key, model)); }
-      catch (e) { console.log("Erreur : " + e.message); }
-      continue;
-    }
-    if (line === "/model" || line.startsWith("/model ")) {
-      const arg = line.slice(6).trim();
-      if (!arg) {
-        const m = await choose("Choisis ton modèle", [
-          { value: "aura-1.1", label: "Aura 1.1", desc: "1.5B • ~30 mots/s • coût x1" },
-          { value: "aura-1.1-code", label: "Aura 1.1 Code", desc: "3B code • ~20 mots/s • coût x2" },
-        ]);
-        if (m) { model = m; saveCfg({ model: m }); console.log("Modèle : " + pastel("lemon", model)); }
-        continue;
-      }
-      if (!MODELS.includes(arg)) { console.log("Modèle inconnu. Valides : " + MODELS.join(", ")); continue; }
-      model = arg; saveCfg({ model: arg });
-      console.log("Modèle : " + pastel("lemon", model));
-      continue;
-    }
-    if (line === "/effort" || line.startsWith("/effort ")) {
-      const arg = line.slice(7).trim();
-      if (!arg) {
-        const m = await choose("Niveau de réflexion", [
-          { value: "low", label: "Low", desc: "~5-10s • 256 tokens • coût x1" },
-          { value: "middle", label: "Middle", desc: "~15-30s • 512 tokens • coût x1" },
-          { value: "high", label: "High", desc: "~1-2 min • 1024 tokens • coût x1.5" },
-          { value: "xhigh", label: "XHigh", desc: "~2-4 min • 1536 tokens • coût x2" },
-        ]);
-        if (m) { effort = m; saveCfg({ effort: m }); console.log("Effort : " + pastel("lemon", effort)); }
-        continue;
-      }
-      if (!EFFORTS.includes(arg)) { console.log("Effort inconnu. Valides : " + EFFORTS.join(", ")); continue; }
-      effort = arg; saveCfg({ effort: arg });
-      console.log("Effort : " + pastel("lemon", effort));
-      continue;
-    }
-    if (line === "/quota") {
-      const sid = getSessionId();
-      if (!sid) { console.log("Aucune conversation active."); continue; }
-      try {
-        const q = await api("/api/quota/" + sid, null, key, "GET");
-        console.log(`Tokens ${q.tokens_remaining}/${q.token_limit}` + (q.locked ? ` — verrouillé ~${q.retry_after_min} min` : ""));
-      } catch (e) { console.log("Erreur : " + e.message); }
-      continue;
-    }
-    if (line === "/image" || line.startsWith("/image ")) {
-      let prompt = line.slice(6).trim();
-      if (!prompt) prompt = (await new Promise((res) => rl.question("Décris l'image : ", res))).trim();
-      if (!prompt) continue;
-      let sid = getSessionId();
-      try {
-        if (!sid) sid = await newSession(key, model);
-        const d = await api("/api/image", { prompt, session_id: sid }, key);
-        console.log("Image : " + d.image_url);
-      } catch (e) { console.log("Erreur : " + e.message); }
-      continue;
-    }
-    try { await agentTurn(line, key, model, effort, rl); }
-    catch (e) {
-      const d = e.data || {};
-      if (d.quota_exceeded) console.log("\n" + (d.error || "Quota épuisé.") + "\n");
-      else console.log("\nErreur (" + (e.status || "?") + ") : " + e.message + "\n");
-    }
-  }
-  rl.close();
-  */
 }
 
 main().catch((e) => { console.error("Erreur fatale :", e.message); process.exit(1); });

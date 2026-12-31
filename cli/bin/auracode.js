@@ -22,7 +22,7 @@ const CONFIG_FILE = path.join(HOME, "config.json");
 const SESSIONS_FILE = path.join(HOME, "sessions.json");
 const HIST_FILE = path.join(HOME, "history.json");
 
-const PKG = { version: "1.4.0.0.23" };
+const PKG = { version: "1.4.0.0.24" };
 const DISCORD_CLIENT_ID = "1560995251307552848";
 let discordSock = null;
 let discordReady = false;
@@ -1654,6 +1654,8 @@ function trimChatMessages(msgs, maxMsgs = 26, maxChars = 14000) {
   return sys.concat(rest);
 }
 // Appel AutoAI (compatible OpenAI) : /chat/completions.
+// Trace texte d'un appel d'outil (historique local + écho dans la conversation).
+const serializeTool = (name, args) => `<tool name="${name}">${JSON.stringify(args || {})}</tool>`;
 async function autoaiChat(body, key, signal) {
   const b = body || {};
   const sid = b.session_id || getSessionId() || "local";
@@ -1704,10 +1706,24 @@ async function autoaiChat(body, key, signal) {
   const choice = (Array.isArray(data.choices) && data.choices[0]) || {};
   const msg = choice.message || {};
   const reply = String(msg.content || "").trim();
+  // AutoAI peut répondre avec un bloc texte <tool name="...">...</tool> OU avec le
+  // format OpenAI `tool_calls` (content null) : on normalise les deux.
+  const rawCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : (msg.function_call ? [{ function: msg.function_call }] : []);
+  const toolCalls = rawCalls.map((tc) => {
+    const fn = (tc && tc.function) || {};
+    const name = String(fn.name || "").trim();
+    let args = fn.arguments;
+    if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = {}; } }
+    if (!args || typeof args !== "object" || Array.isArray(args)) args = {};
+    return name ? { name, args } : null;
+  }).filter(Boolean);
+  // Sans texte final, on garde une trace lisible de l'appel pour l'historique local.
+  const storedReply = reply || toolCalls.map((t) => serializeTool(t.name, t.args)).join("\n");
   const u = data.usage || {};
-  if (remember) localChatSave(sid, prior.concat([{ role: "user", content: String(b.message || "") }, { role: "assistant", content: reply }]));
+  if (remember) localChatSave(sid, prior.concat([{ role: "user", content: String(b.message || "") }, { role: "assistant", content: storedReply }]));
   return {
     reply,
+    tool_calls: toolCalls,
     session_id: sid,
     model: data.model || usedModel,
     usage: { prompt_tokens: u.prompt_tokens || 0, completion_tokens: u.completion_tokens || 0, total_tokens: u.total_tokens || 0 },
@@ -1948,18 +1964,22 @@ const TOOLS = {
   },
   exec: {
     desc: "Exécute une commande shell (demande confirmation). Args: {cmd}",
-    run: (args, ui) => new Promise(async (resolve) => {
-      ui.sys("$ " + args.cmd);
-      if (denyHit(ui, "exec")) return resolve(DENY_MSG("exec"));
+    run: async (args = {}, ui) => {
+      const cmd = [args.cmd, args.command, args.script].find((v) => typeof v === "string" && v.trim());
+      if (!cmd) return "Argument manquant : cmd (chaîne non vide).";
+      ui.sys("$ " + cmd);
+      if (denyHit(ui, "exec")) return DENY_MSG("exec");
       let okE = ui.permitted && ui.permitted("exec") ? true : await ui.confirm("Exécuter ?", !!(ui && ui.permit));
       if (okE === "always" && ui.permit) { ui.permit("exec"); okE = true; }
-      if (!okE) return resolve("Annulé par l'utilisateur.");
-      exec(args.cmd, { cwd: process.cwd(), timeout: 60000, maxBuffer: 1024 * 500 }, (err, stdout, stderr) => {
-        let out = (stdout || "") + (stderr ? "\n[stderr]\n" + stderr : "");
-        if (err && !out) out = "Erreur: " + err.message;
-        resolve(out.slice(0, 8000) || "(pas de sortie)");
+      if (!okE) return "Annulé par l'utilisateur.";
+      return new Promise((resolve) => {
+        exec(cmd, { cwd: process.cwd(), timeout: 60000, maxBuffer: 1024 * 500 }, (err, stdout, stderr) => {
+          let out = (stdout || "") + (stderr ? "\n[stderr]\n" + stderr : "");
+          if (err && !out) out = "Erreur: " + err.message;
+          resolve(out.slice(0, 8000) || "(pas de sortie)");
+        });
       });
-    }),
+    },
   },
   search: {
     desc: "Cherche un texte dans les fichiers. Args: {pattern, path?}",
@@ -2039,7 +2059,8 @@ const wantsAction = (t) => {
   if (!s) return false;
   if (/\?\s*$/.test(s)) return false;
   if (/^(comment|pourquoi|quel|quelle|qu'|est-ce|combien|où|qui|explique|dis[- ]moi|raconte|r[eé]sume|traduis|d[eé]cris)/i.test(s)) return false;
-  return /(^|[^a-z0-9])(cr[eé]|cr[eé]e|cr[eé]er|ecris|[eé]cris|[eé]crire|ecrire|lis|lire|lisez|ouvre|ouvrir|ouvrez|ex[eé]cute|ex[eé]cuter|lance|lancer|cherche|chercher|trouve|trouver|modifie|modifier|supprime|supprimer|renomme|d[eé]place|copie|copier|installe|t[eé]l[eé]charge)([^a-z0-9]|$)/i.test(s);
+  if (/^code\b/i.test(s)) return true;
+  return /(^|[^a-zA-Z0-9\u00C0-\u017F])(coder|programmer|cr[eé]|cr[eé]e|cr[eé]er|ecris|[eé]cris|[eé]crire|ecrire|lis|lire|lisez|ouvre|ouvrir|ouvrez|ex[eé]cute|ex[eé]cuter|lance|lancer|cherche|chercher|trouve|trouver|modifie|modifier|supprime|supprimer|renomme|d[eé]place|copie|copier|installe|t[eé]l[eé]charge|g[eé]n[eè]re|g[eé]n[eé]rer|construis|construire|d[eé]veloppe|d[eé]velopper|ajoute|ajouter|corrige|corriger)([^a-zA-Z0-9\u00C0-\u017F]|$)/i.test(s);
 };
 
 // Chronomètre de réflexion (onTick reçoit les secondes, ou null à la fin).
@@ -2071,41 +2092,63 @@ async function agentTurn(prompt, key, model, effort, ui, lang = "fr") {
   // Mémoire locale (AutoAI est sans état) : on renvoie les derniers échanges visibles.
   const prior = localChatLoad(sessionId);
   const history = prior.slice();
-  let totalTime = 0, forced = 0, toolsRun = 0;
+  let totalTime = 0, forced = 0, toolsRun = 0, emptyReply = 0;
+  let queued = []; // autres tool_calls d'une même réponse AutoAI, exécutés à la suite
   for (let step = 0; step < 12; step++) {
-    let data;
-    const runOnce = async (sid) => {
-      const r = await timedCall(
-        () => callChat(sid, history),
-        (sec) => ui.thinking(sec)
-      );
-      totalTime += r.elapsed;
-      return r.data;
-    };
-    try {
-      data = await runOnce(sessionId);
-    } catch (e) {
-      if ((e && e.name === "AbortError") || (ui.cancelled && ui.cancelled())) { ui.sys("Interrompu (Échap)."); return; }
-      if (e.status === 404 && /session/i.test(e.message)) {
-        sessionId = await newSession(key, model);
+    let data = null;
+    if (!queued.length) {
+      const runOnce = async (sid) => {
+        const r = await timedCall(
+          () => callChat(sid, history),
+          (sec) => ui.thinking(sec)
+        );
+        totalTime += r.elapsed;
+        return r.data;
+      };
+      try {
         data = await runOnce(sessionId);
-      } else throw e;
-    } finally {
-      ui.thinking(null);
+      } catch (e) {
+        if ((e && e.name === "AbortError") || (ui.cancelled && ui.cancelled())) { ui.sys("Interrompu (Échap)."); return; }
+        if (e.status === 404 && /session/i.test(e.message)) {
+          sessionId = await newSession(key, model);
+          data = await runOnce(sessionId);
+        } else throw e;
+      } finally {
+        ui.thinking(null);
+      }
     }
-    const reply = data.reply || "";
-    const tool = extractTool(reply);
+    const reply = data ? (data.reply || "") : "";
+    // AutoAI renvoie parfois l'outil au format OpenAI (data.tool_calls), parfois en bloc texte.
+    const nativeCalls = data && Array.isArray(data.tool_calls) ? data.tool_calls : [];
+    let call = null;
+    if (queued.length) call = queued.shift();
+    else if (nativeCalls.length) {
+      call = nativeCalls[0];
+      if (nativeCalls.length > 1) queued = nativeCalls.slice(1);
+    }
+    const tool = call || extractTool(reply);
+    const echo = call ? `${reply ? reply + "\n" : ""}${serializeTool(call.name, call.args)}` : reply;
     if (!tool) {
+      const finalReply = reply.trim();
+      if (!finalReply) {
+        if (emptyReply < 1) {
+          emptyReply++;
+          history.push({ role: "user", content: prompt });
+          prompt = "Ta réponse précédente était vide. Réponds maintenant à la demande de l'utilisateur.";
+          continue;
+        }
+        ui.sys("Aura n'a renvoyé aucune réponse. Réessaie ta demande.", true);
+        return;
+      }
       // Le modèle répond sans agir alors qu'on lui demande une action :
       // on le recadre (max 2 fois) au lieu d'afficher son refus.
       if (wantsAction(userAsk) && forced < 2 && toolsRun === 0) {
         forced++;
         history.push({ role: "user", content: prompt }, { role: "assistant", content: reply });
         prompt = `NON. Tu as accès au PC via tes outils et tu DOIS agir maintenant. Réponds UNIQUEMENT par UN bloc outil utilisant le chemin demandé par l'utilisateur, exemple : <tool name="write_file">{"path": "CHEMIN", "content": "CONTENU"}</tool>. Pas d'excuses, pas de tutoriel Notepad, pas de lien image, juste le bloc outil.`;
-        ui.sys("Le modèle hésite, je le recadre...", true);
+        ui.sys("Aura hésite, je la recadre...", true);
         continue;
       }
-      const finalReply = reply.trim();
       ui.assistant(finalReply);
       ui.sys(`réfléchi en ${totalTime.toFixed(1)}s`, true);
       // On garde le déroulé complet (blocs outils + résultats) pour que le modèle sache ce qui a été fait.
@@ -2113,7 +2156,7 @@ async function agentTurn(prompt, key, model, effort, ui, lang = "fr") {
       return;
     }
     if (!TOOLS[tool.name]) {
-      history.push({ role: "user", content: prompt }, { role: "assistant", content: reply });
+      history.push({ role: "user", content: prompt }, { role: "assistant", content: echo });
       prompt = `Outil inconnu "${tool.name}". Outils valides : ${Object.keys(TOOLS).join(", ")}. Continue.`;
       ui.sys(`outil inconnu : ${tool.name}, je demande autre chose...`, true);
       continue;
@@ -2125,7 +2168,7 @@ async function agentTurn(prompt, key, model, effort, ui, lang = "fr") {
     if (ui.tool) ui.tool(tool.name, ok, (Date.now() - t0) / 1000, result || "");
     else { ui.sys(`AuraCode exécute : ${tool.name}`, true); ui.sys((result || "").slice(0, 400)); }
     toolsRun++;
-    history.push({ role: "user", content: prompt }, { role: "assistant", content: reply });
+    history.push({ role: "user", content: prompt }, { role: "assistant", content: echo });
     prompt = `Résultat de ${tool.name} :\n${result}\nContinue ta tâche (une action à la fois, ou réponds sans bloc outil si terminé).`;
   }
   ui.sys(`réfléchi en ${totalTime.toFixed(1)}s — limite de 12 étapes atteinte.`, true);
@@ -2199,7 +2242,7 @@ async function cmdUninstall() {
 // Bundlé : symboles partagés fournis par shared.js (même portée finale).
 
 function adLine(W) {
-  const txt = "✨ Propulsé par AutoAI, un produit de VTH AI — /model pour choisir !";
+  const txt = "✨ Propulsé par AutoAI, un produit de VTH AI — Aura à ton service !";
   const pad = " ".repeat(Math.max(0, Math.floor((W - txt.length) / 2)));
   return pad + P.bold + P.butter + txt + P.reset;
 }
@@ -2425,39 +2468,32 @@ function choose(prompt, options) {
 async function cmdSetup() {
   console.clear();
   pastelBox("Bienvenue dans AuraCode — installation", [
-    pastel("sky", "Configuration en 3 étapes, couleurs pastel incluses."),
+    pastel("sky", "Configuration en 2 étapes, couleurs pastel incluses."),
     "",
   ]);
   // 1. AutoAI : clé de service intégrée (produit de VTH AI), aucune saisie nécessaire.
-  console.log("\n" + pastel("lavender", `◆ Étape 1/3 — ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR}) : clé de service intégrée`));
+  console.log("\n" + pastel("lavender", `◆ Étape 1/2 — ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR}) : clé de service intégrée`));
   console.log(pastel("sky", `  API : ${API}`));
   const key = getKey();
   if (!key) { console.log(pastel("pink", "Clé AutoAI absente, installation annulée.")); return; }
 
-  // 2. Modèle AutoAI (liste live du serveur, sinon liste locale)
+  // 2. Effort (avec temps et coût visibles). Aucun nom de modèle affiché : l'IA s'appelle Aura.
   console.log("");
-  const liveModels = await autoaiModels(key);
-  const modelChoices = (liveModels.length ? liveModels : AUTOAI_MODELS).map((m) => ({ value: m.id, label: m.name || m.id, desc: "" }));
-  let model = modelChoices[0] ? modelChoices[0].value : AUTOAI_DEFAULT_MODEL;
   let effort = "middle";
   if (process.stdin.isTTY) {
-    model = await choose("Étape 2/3 — Choisis ton modèle AutoAI", modelChoices);
-    if (!model) { console.log("Annulé."); return; }
-
-    // 3. Effort (avec temps et coût visibles)
-    console.log("");
-    effort = (await choose("Étape 3/3 — Niveau de réflexion", [
+    effort = (await choose("Étape 2/2 — Niveau de réflexion", [
       { value: "low", label: "Low", desc: "~5-10s • 256 tokens • coût x1 • réponses courtes" },
       { value: "middle", label: "Middle", desc: "~15-30s • 512 tokens • coût x1 • équilibré" },
       { value: "high", label: "High", desc: "~1-2 min • 1024 tokens • coût x1.5 • détaillé" },
       { value: "xhigh", label: "XHigh", desc: "~2-4 min • 1536 tokens • coût x2 • réflexion maximale" },
     ])) || "middle";
   } else {
-    console.log(pastel("sky", `  Mode non interactif : modèle ${model}, effort ${effort}.`));
+    console.log(pastel("sky", `  Mode non interactif : effort ${effort}.`));
   }
 
   const cfg = loadJson(CONFIG_FILE, {});
-  cfg.model = model; cfg.effort = effort;
+  if (!cfg.model) cfg.model = AUTOAI_DEFAULT_MODEL;
+  cfg.effort = effort;
   saveJson(CONFIG_FILE, cfg);
 
   console.log("\n" + pastel("sky", "◆ Test d'AutoAI..."));
@@ -2470,7 +2506,7 @@ async function cmdSetup() {
     return;
   }
   pastelBox("Installation terminée ✓", [
-    `Modèle par défaut : ${pastel("lemon", model)}   Effort : ${pastel("lemon", effort)}`,
+    `${AURA_NAME} est prête — effort : ${pastel("lemon", effort)}`,
     "",
     "Lance " + P.bold + "auracode" + P.reset + " pour discuter avec ton PC.",
   ]);
@@ -2479,7 +2515,6 @@ async function cmdSetup() {
 // ---------- Commandes slash (avec autocomplétion) ----------
 const COMMANDS = [
   { name: "/new", desc: "Nouvelle conv" },
-  { name: "/model", desc: "Voir / changer de modèle", values: AUTOAI_MODELS.map((m) => m.id) },
   { name: "/effort", desc: "Voir / changer l'effort", values: ["low", "middle", "high", "xhigh"] },
   { name: "/lang", desc: "Langue des réponses", values: ["fr", "en"] },
   { name: "/theme", desc: "Thème de couleur", values: ["pastel", "sunset", "ocean", "mono", "opencode"] },
@@ -2488,7 +2523,7 @@ const COMMANDS = [
   { name: "/retry", desc: "Relancer la dernière réponse" },
   { name: "/compact", desc: "Garder les N derniers blocs (/compact 20)" },
   { name: "/stats", desc: "Stats de la session" },
-  { name: "/doctor", desc: "Diagnostic connexion / modèles" },
+  { name: "/doctor", desc: "Diagnostic connexion" },
   { name: "/quota", desc: "Afficher ton quota global" },
   { name: "/image", desc: "Générer une image : /image <texte>" },
   { name: "/image13", desc: "Image flagship : /image13 <texte>" },
@@ -2517,7 +2552,6 @@ const COMMANDS = [
   { name: "/todos", desc: "Voir les tâches" },
   { name: "/todook", desc: "Cocher : /todook <n>" },
   { name: "/tododel", desc: "Supprimer : /tododel <n>" },
-  { name: "/models", desc: "Modèles du serveur" },
   { name: "/ping", desc: "Latence API" },
   { name: "/top", desc: "Gros fichiers du dossier" },
   { name: "/find", desc: "Chercher dans l'historique" },
@@ -2535,7 +2569,6 @@ const COMMANDS = [
   { name: "/conv", desc: "Conversations serveur (modale)" },
   { name: "/review", desc: "Relit du code : /review [fichier]" },
   { name: "/persona", desc: "Instructions perso : /persona <texte>" },
-  { name: "/compare", desc: "2 modèles, 1 question" },
   { name: "/head", desc: "Début de fichier : /head [n] <f>" },
   { name: "/tail", desc: "Fin de fichier : /tail [n] <f>" },
   { name: "/wc", desc: "Lignes/mots : /wc <f>" },
@@ -2795,7 +2828,6 @@ class Screen {
       " " + l3,
       "",
       " API : " + String(API).replace(/^https?:\/\//, ""),
-      " Modèle : " + String(this.state.model || ""),
     ];
     while (rows.length < h - 1) rows.push("");
     rows.push("F2 fermer");
@@ -2822,7 +2854,7 @@ class Screen {
       ` conv ${(getSessionId() || "—").slice(0, 8)} • ${me.sessions ?? "?"} locale(s)`,
       ` msgs ${this.messages.length}`,
       ` quota ${String(this.quotaText || "?").slice(0, Math.max(8, sbW - 9))}`,
-      ` ${this.state.model} • ${this.state.effort} • ${this.state.lang || "fr"}`,
+      ` ${AURA_NAME} • ${this.state.effort} • ${this.state.lang || "fr"}`,
       ` thème ${this.state.theme || "pastel"} • v${PKG.version}`,
       ` accès ${keyType}`,
     ];
@@ -2859,7 +2891,7 @@ class Screen {
       const id = String(s.session_id || "?").slice(0, 8);
       const mark = s.session_id && s.session_id === cur ? "●" : " ";
       const pct = Math.max(0, Math.min(100, Number(s.usage_percent) || 0));
-      rows.push(`${mark}${i + 1} ${id} ${vbar(pct, 5)} ${String(s.model || "").slice(0, 8)}`.slice(0, sbW));
+      rows.push(`${mark}${i + 1} ${id} ${vbar(pct, 5)}`.slice(0, sbW));
     }
     while (rows.length < h - 1) rows.push("");
     rows.push("Alt+n • Échap fermer".slice(0, sbW));
@@ -2971,8 +3003,7 @@ class Screen {
         continue;
       }
       const mine = m.role === "user";
-      const mm = String((this.state && this.state.model) || "");
-      const nameColor = mine ? P.sky : mm.includes("1.3") ? P.butter : /code/i.test(mm) ? P.aqua : P.mint;
+      const nameColor = mine ? P.sky : P.mint;
       const border = mine ? P.pink : P.mint;
       const segParts = [];
       if (!mine) {
@@ -3056,7 +3087,7 @@ class Screen {
         `Tape ton message + ${kbd("Entrée")}  •  ${kbd("/")} commandes  •  ${kbd("Ctrl+P")} palette`,
         `${kbd("@fichier")} joint un fichier  •  ${kbd("F1")} aide  •  ${kbd("F2")} API`,
         "",
-        P.dim + `${this.state.model} • ${this.state.effort} • ${this.state.lang || "fr"}` + P.reset,
+        P.dim + `${AURA_NAME} • ${this.state.effort} • ${this.state.lang || "fr"}` + P.reset,
       ];
       const ws = Math.max(0, Math.floor((viewH - wRow.length) / 2));
       wRow.forEach((r, i) => {
@@ -3106,7 +3137,7 @@ class Screen {
     const HB = "\x1b[48;2;38;36;34m";
     const HF = "\x1b[38;2;216;210;196m";
     const sid8 = (getSessionId() || "").slice(0, 8);
-    let mid = `${sid8 ? sid8 + "  " : ""}${this.state.model} • ${this.state.effort}`;
+    let mid = `${sid8 ? sid8 + "  " : ""}${AURA_NAME} • ${this.state.effort}`;
     const barV = this.quotaPct > 0 ? vbar(this.quotaPct, 8).split(P.reset).join(P.reset + HB + HF) : "";
     let right = ((this.quotaText || "") + (barV ? " " + stripAnsi(barV) : "")).trim();
     let maxMid = W - 11 - 3 - right.length - 1;
@@ -3182,7 +3213,7 @@ class Screen {
     } else if (this.typeTimer) {
       sL = "Aura écrit" + "●".repeat(1 + (Math.floor(Date.now() / 400) % 3));
     } else {
-      sL = `${this.state.model} • ${this.state.effort} • ${this.state.lang || "fr"}`;
+      sL = `${AURA_NAME} • ${this.state.effort} • ${this.state.lang || "fr"}`;
     }
     const rParts = [];
     if (this.timer) {
@@ -3530,34 +3561,14 @@ async function runTUI(state, updateAvailable) {
             screen.render();
           } catch (e) { screen.sys("Erreur : " + e.message); }
           return;
-        case "model":
-          if (!arg) {
-            const live = await autoaiModels(state.key);
-            const choices = (live.length ? live : AUTOAI_MODELS).map((m) => ({ label: `${m.id} — ${m.name || ""}${m.id === state.model ? "  ● actuel" : ""}`, value: m.id }));
-            screen.openModal("Modèle AutoAI", choices, (v) => {
-              if (!v) { screen.render(); return; }
-              state.model = v; saveCfg();
-              discordPresence(v, state.effort);
-              screen.sys("Modèle : " + v);
-              screen.render();
-            });
-            return;
-          }
-          {
-            const live = (await autoaiModels(state.key)).map((m) => m.id);
-            const ids = live.length ? live : AUTOAI_MODELS.map((m) => m.id);
-            if (!ids.includes(autoaiModel(arg))) { screen.sys("Modèle inconnu. Valides : " + ids.join(", ")); return; }
-          }
-          state.model = autoaiModel(arg); saveCfg();
-          discordPresence(state.model, state.effort);
-          screen.sys("Modèle : " + state.model);
-          screen.render();
+        case "model": case "models": case "compare":
+          screen.sys(`${AURA_NAME} est propulsée par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR}) — rien à régler.`);
           return;
         case "effort":
           if (!arg) {
             pickModal("Effort", EFFORTS, state.effort, (v) => {
               state.effort = v; saveCfg();
-              discordPresence(state.model, v);
+              discordPresence(AURA_NAME, v);
               screen.sys("Effort : " + v);
               screen.render();
             });
@@ -3565,7 +3576,7 @@ async function runTUI(state, updateAvailable) {
           }
           if (!EFFORTS.includes(arg)) { screen.sys("Effort inconnu. Valides : " + EFFORTS.join(", ")); return; }
           state.effort = arg; saveCfg();
-          discordPresence(state.model, arg);
+          discordPresence(AURA_NAME, arg);
           screen.sys("Effort : " + arg);
           screen.render();
           return;
@@ -3727,18 +3738,13 @@ async function runTUI(state, updateAvailable) {
           const bots = screen.messages.filter((m) => m.role === "assistant").length;
           const tools = screen.messages.filter((m) => m.role === "tool").length;
           screen.sys(`Session ${(getSessionId() || "—").slice(0, 8)} • ${screen.messages.length} blocs (${users} toi / ${bots} Aura / ${tools} outils)`);
-          screen.sys(`${state.model} • ${state.effort} • ${state.lang || "fr"} • ${screen.quotaText || "quota ?"}`);
+          screen.sys(`${AURA_NAME} • ${state.effort} • ${state.lang || "fr"} • ${screen.quotaText || "quota ?"}`);
           return;
         }
         case "doctor": {
           screen.busy = true; screen.render();
           const ok = await autoaiHealth(8000);
           screen.sys(ok ? `API ${API} (${AUTOAI_PRODUCT}, produit de ${AUTOAI_VENDOR}) : OK` : `API ${API} (${AUTOAI_PRODUCT}) : injoignable`);
-          try {
-            const ms = await api("/api/models", null, state.key, "GET");
-            const arr = ms.models || [];
-            screen.sys("Modèles : " + (arr.map((m) => m.id || m).join(", ") || "?"));
-          } catch (e) { screen.sys("Modèles : ? (" + e.message + ")"); }
           screen.sys("Clé : " + (state.key ? "présente" : "absente"));
           screen.sys(`Node ${process.version} • ${process.platform} • ${process.cwd()}`);
           screen.sys(`Build : ${buildId()} (vérifie quel code tourne vraiment)`);
@@ -4037,14 +4043,6 @@ async function runTUI(state, updateAvailable) {
           screen.sys("Supprimé : " + String(gone.text).slice(0, 80));
           return;
         }
-        case "models": {
-          try {
-            const d = await api("/api/models", null, state.key, "GET");
-            const arr = Array.isArray(d) ? d : d.models || [];
-            screen.tool("modèles", true, null, arr.map((m) => `${m.id || m} — ${m.name || ""}${m.loaded === false ? " (absent)" : ""}`.trim()).join("\n") || "Aucun.");
-          } catch (e) { screen.tool("modèles", false, null, e.message); }
-          return;
-        }
         case "ping": {
           try {
             const t0 = Date.now();
@@ -4315,7 +4313,7 @@ async function runTUI(state, updateAvailable) {
           return;
         }
         case "prompt": {
-          screen.sys("Protocole envoyé au modèle :");
+          screen.sys("Protocole envoyé à " + AURA_NAME + " :");
           SYSTEM.split("\n").forEach((l) => screen.sys(l.trim() ? l : " "));
           return;
         }
@@ -4601,7 +4599,7 @@ async function runTUI(state, updateAvailable) {
             setSessionId(s.session_id);
             if (s.model) { state.model = s.model; saveCfg(); }
             await screen.refreshQuota();
-            screen.sys(`Reprise : ${String(s.session_id).slice(0, 8)} • ${s.model || "?"} • ${(s.title || "").slice(0, 40)}`);
+            screen.sys(`Reprise : ${String(s.session_id).slice(0, 8)}${s.title ? " • " + String(s.title).slice(0, 40) : ""}`);
             screen.render();
           } catch (e) { screen.sys("Erreur : " + e.message); }
           return;
@@ -4638,7 +4636,7 @@ async function runTUI(state, updateAvailable) {
         case "cost": {
           const tok = sessionSpend(screen.messages || []);
           const q = screen.quotaText ? ` · ${screen.quotaText}` : "";
-          screen.sys(`Coût session : ~${tok} tok estimés (${state.model}, effort ${state.effort})${q}`);
+          screen.sys(`Coût session : ~${tok} tok estimés (${AURA_NAME}, effort ${state.effort})${q}`);
           return;
         }
         case "skill": {
@@ -4704,7 +4702,7 @@ async function runTUI(state, updateAvailable) {
           screen.sys("Discord RPC : " + (st.connected ? "connecté au pipe " + st.pipe : "déconnecté"));
           screen.sys("Discord RPC : " + (st.ready ? "READY (présence active)" : "pas de READY (Discord fermé ou appli invalide)"));
           screen.sys("Application ID : " + st.clientId);
-          screen.sys("Tape /model pour changer de modèle (présence Discord mise à jour).");
+          screen.sys(`Présence Discord : ${AURA_NAME} • effort ${state.effort}`);
           screen.render();
           return;
         }
@@ -5274,7 +5272,7 @@ async function runTUI(state, updateAvailable) {
           if (!list.length) { screen.sys("Aucune conversation. /new pour commencer."); return; }
           screen.openModal("Conversations", [
             { label: "＋ Nouvelle conversation", value: "__new" },
-            ...list.map((s) => ({ label: `${String(s.session_id).slice(0, 8)} • ${s.model || "?"} • ${s.messages_used || 0} msgs — ${(s.title || "").slice(0, 30)}`, value: s.session_id })),
+            ...list.map((s) => ({ label: `${String(s.session_id).slice(0, 8)} • ${s.messages_used || 0} msgs — ${(s.title || "").slice(0, 30)}`, value: s.session_id })),
           ], async (v) => {
             if (!v) { screen.render(); return; }
             try {
@@ -5320,29 +5318,6 @@ async function runTUI(state, updateAvailable) {
           if (arg.toLowerCase() === "off") { delete cfg.persona; saveJson(CONFIG_FILE, cfg); screen.sys("Persona effacée."); return; }
           cfg.persona = arg.slice(0, 2000); saveJson(CONFIG_FILE, cfg);
           screen.sys("Persona enregistrée (appliquée à chaque demande).");
-          return;
-        }
-        case "compare": {
-          if (!arg) { screen.sys("Usage : /compare <question>"); return; }
-          screen.busy = true; screen.render();
-          try {
-            let sid = getSessionId();
-            if (!sid) sid = await newSession(state.key, state.model);
-            const liveM = (await autoaiModels(state.key)).map((m) => m.id);
-            const mA = liveM.includes(AUTOAI_DEFAULT_MODEL) ? AUTOAI_DEFAULT_MODEL : (liveM[0] || AUTOAI_DEFAULT_MODEL);
-            const mB = liveM.find((id) => id !== mA) || mA;
-            screen.sys(`J'interroge ${mA} et ${mB}...`);
-            const [a, b] = await Promise.all([
-              api("/api/chat", { message: arg, session_id: sid, model: mA, effort: "middle" }, state.key),
-              api("/api/chat", { message: arg, session_id: sid, model: mB, effort: "middle" }, state.key),
-            ]);
-            screen.sys("— " + mA + " :");
-            screen.assistant(String(a.reply || "").trim());
-            screen.sys("— " + mB + " :");
-            screen.assistant(String(b.reply || "").trim());
-            await screen.refreshQuota();
-          } catch (e) { screen.sys("Erreur : " + e.message); }
-          screen.busy = false; screen.render();
           return;
         }
         case "feux-artifice-test":
@@ -5503,7 +5478,7 @@ async function runTUI(state, updateAvailable) {
     const ms = (Date.now() - t0) / 1000;
     for (let i = screen.messages.length - 1; i >= 0; i--) {
       const m = screen.messages[i];
-      if (m.role === "assistant" && !m.meta) { m.meta = { ms, tok: Math.max(1, Math.round((m.text || "").length / 4)) }; break; }
+      if (m.role === "assistant" && !m.meta) { m.meta = { ms, tok: Math.max(1, Math.round((m.full || m.text || "").length / 4)) }; break; }
       if (m.role === "user") break;
     }
     screen.busy = false;
@@ -5521,7 +5496,7 @@ async function runTUI(state, updateAvailable) {
     } catch { /* silencieux */ }
   }, 30 * 60 * 1000);
   if (updTimer.unref) updTimer.unref();
-  screen.sys(`Modèle ${state.model} • effort ${state.effort} • dossier ${process.cwd()}`);
+  screen.sys(`${AURA_NAME} • effort ${state.effort} • dossier ${process.cwd()}`);
   screen.sys("Tape / pour voir les commandes. Les réponses s'affichent ici en direct.");
   screen.busy = true;
   await screen.refreshQuota();
@@ -5537,7 +5512,7 @@ async function main() {
   let args = process.argv.slice(2);
   if (args.includes("--version") || args.includes("-v")) { console.log(`${PKG.version} (build ${buildId()})`); return; }
   if (args.includes("--help") || args.includes("-h")) {
-    console.log(`AuraCode v${PKG.version} — propulsé par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR})\n\nUsage:\n  auracode              Démarre l'assistant (intro + chat)\n  auracode setup          Écran d'installation pastel (modèle, effort)\n  auracode login          Vérifie AutoAI (sans connexion VTH)\n  auracode logout         Indique comment changer de clé AutoAI\n  auracode new            Nouvelle conversation\n  auracode update         Met à jour le .exe (Windows)\n  auracode uninstall      Désinstalle (confirmation, données effacées)\n  auracode --model X      Modèle (${AUTOAI_MODELS.map((m) => m.id).join(", ")})\n  auracode --effort X     Effort (low, middle, high, xhigh)\n  auracode "question"       Réponse unique sans ouvrir l'interface\n  auracode -p "question" [--output-format=json]  Réponse directe scriptable (pipe/CI)\n  Plein écran : F2 = API actuelle • /new /model /effort /lang /sessions /conv /resume /retry /bash /read /run /write /mkdir /touch /init /rewind /cost /skill /auto /permissions /reach /doctor /stats /quota /image /copy /export /theme /update /clear /help (/tape /help pour tout voir, !cmd = shell direct, Ctrl+O = switch conv)\n`);
+    console.log(`AuraCode v${PKG.version} — propulsé par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR})\n\nUsage:\n  auracode              Démarre l'assistant (intro + chat)\n  auracode setup          Écran d'installation pastel (effort)\n  auracode login          Vérifie AutoAI (sans connexion VTH)\n  auracode logout         Indique comment changer de clé AutoAI\n  auracode new            Nouvelle conversation\n  auracode update         Met à jour le .exe (Windows)\n  auracode uninstall      Désinstalle (confirmation, données effacées)\n  auracode --effort X     Effort (low, middle, high, xhigh)\n  auracode "question"       Réponse unique sans ouvrir l'interface\n  auracode -p "question" [--output-format=json]  Réponse directe scriptable (pipe/CI)\n  Plein écran : F2 = API actuelle • /new /effort /lang /sessions /conv /resume /retry /bash /read /run /write /mkdir /touch /init /rewind /cost /skill /auto /permissions /reach /doctor /stats /quota /image /copy /export /theme /update /clear /help (/tape /help pour tout voir, !cmd = shell direct, Ctrl+O = switch conv)\n`);
     return;
   }
   purgeStoredSecrets();
@@ -5604,8 +5579,10 @@ async function main() {
     try {
       if (!sid) sid = await newSession(key, model);
       const d = await api("/api/chat", { message: q, session_id: sid, model, effort, remember: true }, key);
-      if (printMode && outFormat === "json") console.log(JSON.stringify({ model, effort, session_id: sid, answer: (d.reply || "").trim() }));
-      else console.log("\n" + (d.reply || "").trim() + "\n");
+      const tc = Array.isArray(d.tool_calls) && d.tool_calls.length ? d.tool_calls[0] : null;
+      const answer = (d.reply || "").trim() || (tc ? `Action demandée : ${tc.name}. Lance auracode en plein écran pour l'exécuter.` : "(réponse vide d'AutoAI — réessaie)");
+      if (printMode && outFormat === "json") console.log(JSON.stringify({ effort, session_id: sid, answer }));
+      else console.log("\n" + answer + "\n");
     } catch (e) {
       const er = e.data || {};
       console.log(er.quota_exceeded ? (er.error || "Quota épuisé.") : "Erreur (" + (e.status || "?") + ") : " + e.message);
@@ -5658,103 +5635,6 @@ async function main() {
   await runTUI(state, updateAvailable);
   return;
 
-  /* --- Ancien mode ligne (conservé, inactif) ---
-  console.log(`Modèle ${pastel("lemon", model)} • effort ${pastel("lemon", effort)} • dossier ${process.cwd()}`);
-  console.log("Écris ta demande (exit pour quitter, /help pour les commandes).\n");
-
-  const MODELS = ["aura-1.1", "aura-1.1-code"];
-  const EFFORTS = ["low", "middle", "high", "xhigh"];
-  const saveCfg = (patch) => {
-    const cfg = loadJson(CONFIG_FILE, {});
-    Object.assign(cfg, patch);
-    saveJson(CONFIG_FILE, cfg);
-  };
-
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const askPrompt = () => new Promise((res) => rl.question("> ", res));
-  for (;;) {
-    const line = (await askPrompt()).trim();
-    if (!line) continue;
-    if (/^(exit|quit|q)$/i.test(line)) break;
-    if (line === "/help") {
-      console.log(`
-Commandes :
-  /new              Nouvelle conversation
-  /model [X]        Voir/Changer de modèle (aura-1.1, aura-1.1-code)
-  /effort [X]       Voir/Changer l'effort (low, middle, high, xhigh)
-  /quota            Afficher ton quota global
-  /image <texte>    Générer une image
-  exit              Quitter
-`);
-      continue;
-    }
-    if (line === "/new") {
-      try { console.log("Nouvelle conversation : " + await newSession(key, model)); }
-      catch (e) { console.log("Erreur : " + e.message); }
-      continue;
-    }
-    if (line === "/model" || line.startsWith("/model ")) {
-      const arg = line.slice(6).trim();
-      if (!arg) {
-        const m = await choose("Choisis ton modèle", [
-          { value: "aura-1.1", label: "Aura 1.1", desc: "1.5B • ~30 mots/s • coût x1" },
-          { value: "aura-1.1-code", label: "Aura 1.1 Code", desc: "3B code • ~20 mots/s • coût x2" },
-        ]);
-        if (m) { model = m; saveCfg({ model: m }); console.log("Modèle : " + pastel("lemon", model)); }
-        continue;
-      }
-      if (!MODELS.includes(arg)) { console.log("Modèle inconnu. Valides : " + MODELS.join(", ")); continue; }
-      model = arg; saveCfg({ model: arg });
-      console.log("Modèle : " + pastel("lemon", model));
-      continue;
-    }
-    if (line === "/effort" || line.startsWith("/effort ")) {
-      const arg = line.slice(7).trim();
-      if (!arg) {
-        const m = await choose("Niveau de réflexion", [
-          { value: "low", label: "Low", desc: "~5-10s • 256 tokens • coût x1" },
-          { value: "middle", label: "Middle", desc: "~15-30s • 512 tokens • coût x1" },
-          { value: "high", label: "High", desc: "~1-2 min • 1024 tokens • coût x1.5" },
-          { value: "xhigh", label: "XHigh", desc: "~2-4 min • 1536 tokens • coût x2" },
-        ]);
-        if (m) { effort = m; saveCfg({ effort: m }); console.log("Effort : " + pastel("lemon", effort)); }
-        continue;
-      }
-      if (!EFFORTS.includes(arg)) { console.log("Effort inconnu. Valides : " + EFFORTS.join(", ")); continue; }
-      effort = arg; saveCfg({ effort: arg });
-      console.log("Effort : " + pastel("lemon", effort));
-      continue;
-    }
-    if (line === "/quota") {
-      const sid = getSessionId();
-      if (!sid) { console.log("Aucune conversation active."); continue; }
-      try {
-        const q = await api("/api/quota/" + sid, null, key, "GET");
-        console.log(`Tokens ${q.tokens_remaining}/${q.token_limit}` + (q.locked ? ` — verrouillé ~${q.retry_after_min} min` : ""));
-      } catch (e) { console.log("Erreur : " + e.message); }
-      continue;
-    }
-    if (line === "/image" || line.startsWith("/image ")) {
-      let prompt = line.slice(6).trim();
-      if (!prompt) prompt = (await new Promise((res) => rl.question("Décris l'image : ", res))).trim();
-      if (!prompt) continue;
-      let sid = getSessionId();
-      try {
-        if (!sid) sid = await newSession(key, model);
-        const d = await api("/api/image", { prompt, session_id: sid }, key);
-        console.log("Image : " + d.image_url);
-      } catch (e) { console.log("Erreur : " + e.message); }
-      continue;
-    }
-    try { await agentTurn(line, key, model, effort, rl); }
-    catch (e) {
-      const d = e.data || {};
-      if (d.quota_exceeded) console.log("\n" + (d.error || "Quota épuisé.") + "\n");
-      else console.log("\nErreur (" + (e.status || "?") + ") : " + e.message + "\n");
-    }
-  }
-  rl.close();
-  */
 }
 
 main().catch((e) => { console.error("Erreur fatale :", e.message); process.exit(1); });

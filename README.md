@@ -34,7 +34,7 @@ auracode "ma question"    # réponse unique, sans interface
 auracode setup            # assistant d'installation pastel
 ```
 
-Dans l'interface : `/new` `/model` `/effort` `/quota` `/image` `/copy` `/export` `/theme` `/clear` `/help` — tape `/` pour les suggestions, `PgUp/PgDn` pour défiler.
+Dans l'interface : `/new` `/effort` `/quota` `/image` `/copy` `/export` `/theme` `/clear` `/help` — tape `/` pour les suggestions, `PgUp/PgDn` pour défiler. L'IA s'appelle **Aura** ; aucun nom de modèle n'est affiché.
 
 **F2** affiche l'API actuelle : **AutoAI** (raison : VTH AI est down). AutoAI est un produit de VTH AI.
 
