@@ -755,6 +755,7 @@ class Screen {
       "Ctrl+P palette • F1 aide • F2 API • F3 session",
       "Molette / PgUp PgDn : remonter le chat • Échap annuler",
       "Pendant une réponse : Entrée ajoute à la file d'attente",
+      "Internet : « cherche sur internet … » ou « lis https://… »",
       "Clic sur un lien ou un chemin : ouvrir",
       "Shift + souris : sélectionner/copier le texte",
       "Ctrl+C quitter • @fichier joindre • /help commandes",

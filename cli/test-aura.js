@@ -70,6 +70,7 @@ const EXPORTS = [
   "notifClean", "extractQuestion", "replyAsksQuestion", "notifTerminalSeq", "notifCommand", "sendNotification", "notifyTaskDone", "notifyTurnEnd", "notifyQuestion",
   "Screen", "COMMANDS", "handleBusyCommand", "CONFIG_FILE",
   "findClickTargets", "wrapLines", "openPath", "underlineSpans",
+  "webSearch", "webReadUrl", "webFetchPage", "webParseDdgLite", "webParseBing", "webCleanResultUrl", "webHtmlToText", "webNormUrl",
 ];
 function loadApp(opts = {}) {
   const parts = opts.parts || ["shared.js", "backend.js", "ui.js"];
@@ -99,6 +100,7 @@ const {
   notifClean, extractQuestion, replyAsksQuestion, notifTerminalSeq, notifCommand, sendNotification, notifyTaskDone, notifyTurnEnd, notifyQuestion,
   Screen, COMMANDS, handleBusyCommand, CONFIG_FILE,
   findClickTargets, wrapLines, openPath, underlineSpans,
+  webSearch, webReadUrl, webFetchPage, webParseDdgLite, webParseBing, webCleanResultUrl, webHtmlToText, webNormUrl,
 } = app;
 
 // ---------- Petits helpers de test ----------
@@ -367,6 +369,9 @@ group("prompts, identité et AutoAI", () => {
     t.eq(wantsAction("Lis le fichier README.md"), true);
     t.eq(wantsAction("Quel fichier as-tu créé ?"), false);
     t.eq(wantsAction("Explique-moi ce que fait ce script"), false);
+    t.eq(wantsAction("Cherche sur internet la météo à Paris"), true);
+    t.eq(wantsAction("Ouvre le lien https://example.com"), true);
+    t.eq(wantsAction("Comment chercher sur internet ?"), false);
     t.eq(wantsAction(""), false);
   });
 
@@ -397,6 +402,7 @@ group("prompts, identité et AutoAI", () => {
       t.includes(txt, "assistant IA en terminal", label + " : type");
       t.includes(txt, "réponse directe", label + " : mode direct");
       t.includes(txt, "demande confirmation", label + " : confirmations");
+      t.includes(txt, "chercher sur internet", label + " : internet");
       t.notMatch(txt, /aura-[0-9]|prumagpt/i, label + " : aucun nom de modèle");
     }
     t.includes(p, "/queue");
@@ -544,6 +550,42 @@ group("prompts, identité et AutoAI", () => {
     t.eq(ui.answers[0], "Je n'ai rien écrit.");
     t.ok(ui.confirms.length >= 1, "confirmation demandée");
   });
+
+  test("agentTurn exécute web_search puis répond", async (t) => {
+    try { fs.unlinkSync(path.join(HOME, "sessions.json")); } catch { /* neuf */ }
+    const liteHtml = `<tr><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&amp;rut=1" class='result-link'>AuraCode</a></td></tr><tr><td class='result-snippet'>Assistant en terminal</td></tr>`;
+    let step = 0;
+    const mock = t.mockFetch((url, init) => {
+      if (url.startsWith("https://lite.duckduckgo.com/lite/")) return new Response(liteHtml, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+      t.includes(url, "/chat/completions");
+      step++;
+      const body = JSON.parse(init.body);
+      if (step === 1) {
+        return jsonResponse({
+          choices: [{
+            message: {
+              content: null,
+              tool_calls: [{ type: "function", function: { name: "web_search", arguments: JSON.stringify({ query: "AuraCode" }) } }],
+            },
+          }],
+        });
+      }
+      const contents = body.messages.map((m) => m.content).join("\n");
+      t.includes(contents, "Résultat de web_search :");
+      t.includes(contents, "https://example.com/a");
+      t.includes(contents, "Assistant en terminal");
+      return jsonResponse({ choices: [{ message: { content: "J'ai trouvé la page." } }] });
+    });
+    const ui = makeUi();
+    await agentTurn("Cherche sur internet AuraCode", "sk-test", "aura-1.1", "middle", ui);
+    t.eq(step, 2, "deux appels AutoAI");
+    t.eq(mock.calls.filter((c) => c.url.includes("lite.duckduckgo.com")).length, 1, "recherche web appelée");
+    t.eq(ui.tools.length, 1);
+    t.eq(ui.tools[0].name, "web_search");
+    t.eq(ui.tools[0].ok, true);
+    t.includes(ui.tools[0].out, "https://example.com/a");
+    t.eq(ui.answers[0], "J'ai trouvé la page.");
+  });
 });
 
 // =====================================================================
@@ -681,12 +723,15 @@ group("mise à jour (checkUpdate / selfUpdate)", () => {
 // =====================================================================
 group("outils locaux et confirmations", () => {
   test("les outils déclarés couvrent les capacités annoncées", (t) => {
-    for (const name of ["read_file", "list_dir", "write_file", "exec", "search", "open_file", "sysinfo"]) {
+    for (const name of ["read_file", "list_dir", "write_file", "exec", "search", "open_file", "sysinfo", "web_search", "fetch_url"]) {
       t.ok(TOOLS[name] && typeof TOOLS[name].run === "function" && typeof TOOLS[name].desc === "string", "outil " + name);
     }
     t.includes(SYSTEM, "write_file");
     t.includes(SYSTEM, "sysinfo");
     t.includes(SYSTEM, "open_file");
+    t.includes(SYSTEM, "web_search");
+    t.includes(SYSTEM, "fetch_url");
+    t.includes(SYSTEM, "Accès internet");
   });
 
   test("write_file demande confirmation et n'écrit rien si refusé", async (t) => {
@@ -745,6 +790,136 @@ group("outils locaux et confirmations", () => {
     t.includes(info, "OS:");
     t.includes(info, "CPU:");
     t.includes(info, "RAM:");
+  });
+
+  test("webNormUrl, webCleanResultUrl et parseurs web", (t) => {
+    t.eq(webNormUrl("example.com"), "https://example.com/", "domaine complété en https");
+    t.eq(webNormUrl("localhost:3000/x"), "http://localhost:3000/x", "localhost en http");
+    t.eq(webNormUrl("file:///etc/passwd"), null, "file:// refusé");
+    t.eq(webNormUrl("javascript:alert(1)"), null, "javascript: refusé");
+    t.eq(webCleanResultUrl("//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1&amp;rut=x"), "https://example.com/a?b=1", "lien DuckDuckGo décodé");
+    t.eq(webCleanResultUrl("https://www.bing.com/ck/a?!&&p=x&u=a1aHR0cHM6Ly9leGFtcGxlLm9yZy9wYWdl&ntb=1"), "https://example.org/page", "lien Bing décodé");
+    const txt = webHtmlToText("<html><head><title>Mon site</title><style>p{color:red}</style></head><body><script>alert(1)</script><p>Bonjour &amp; bienvenue</p><ul><li>Un</li><li>Deux</li></ul></body></html>");
+    t.includes(txt, "Bonjour & bienvenue");
+    t.includes(txt, "- Un");
+    t.ok(!txt.includes("alert") && !txt.includes("color:red"), "script et style retirés");
+    const lite = webParseDdgLite(`<tr><td><a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&amp;rut=1" class='result-link'>Titre <b>un</b></a></td></tr><tr><td class='result-snippet'>Extrait &amp; <b>d&eacute;tails</b></td></tr>`, 5);
+    t.eq(lite.length, 1);
+    t.eq(lite[0].url, "https://example.com/a");
+    t.eq(lite[0].title, "Titre un");
+    t.eq(lite[0].snippet, "Extrait & détails");
+    const lite2 = webParseDdgLite(`<tr><td><a href="https://a.example/1" class='result-link'>Sans extrait</a></td></tr><tr><td><a href="https://b.example/2" class='result-link'>Avec extrait</a></td></tr><tr><td class='result-snippet'>Bon extrait</td></tr>`, 5);
+    t.eq(lite2.length, 2);
+    t.eq(lite2[1].snippet, "Bon extrait", "extrait associé au bon résultat");
+    const bing = webParseBing(`<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&&u=a1aHR0cHM6Ly9leGFtcGxlLm9yZy9wYWdl&ntb=1">Exemple</a></h2><p>Un <strong>extrait</strong>.</p></li>`, 5);
+    t.eq(bing.length, 1);
+    t.eq(bing[0].url, "https://example.org/page");
+    t.eq(bing[0].title, "Exemple");
+    t.eq(bing[0].snippet, "Un extrait.");
+  });
+
+  test("web_search, fetch_url et lecture de pages fonctionnent", async (t) => {
+    const html = `<!doctype html><html><head><title>Page test</title><style>p{color:red}</style></head><body><script>alert("x")</script><h1>Bonjour</h1><p>Un &amp; deux &eacute;l&eacute;ments.</p><a href="/suite">Suite</a></body></html>`;
+    const mock = t.mockFetch((url) => {
+      if (url.startsWith("https://lite.duckduckgo.com/lite/")) return new Response(`<tr><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&amp;rut=1" class='result-link'>AuraCode <b>un</b></a></td></tr><tr><td class='result-snippet'>Extrait &amp; d&eacute;tails AuraCode</td></tr><tr><td><a href="https://direct.example.org/b" class='result-link'>AuraCode deux</a></td></tr><tr><td class='result-snippet'>Second AuraCode</td></tr>`, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+      if (url === "https://example.com/page") return new Response(html, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+      if (url === "https://example.com/redir") return new Response(null, { status: 302, headers: { Location: "https://example.com/page" } });
+      if (url === "https://example.com/redir-local") return new Response(null, { status: 302, headers: { Location: "http://127.0.0.1:8080/admin" } });
+      if (url === "https://example.com/data.json") return new Response('{"ok":true,"n":2}', { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url === "https://example.com/img.png") return new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { "Content-Type": "image/png", "Content-Length": "4" } });
+      if (url === "https://example.com/erreur") return new Response("non", { status: 404, statusText: "Not Found", headers: { "Content-Type": "text/plain" } });
+      return undefined;
+    });
+    const sh = await TOOLS.web_search.run({ query: "auracode" });
+    t.includes(sh, "Résultats web pour « auracode »");
+    t.includes(sh, "1. AuraCode un");
+    t.includes(sh, "https://example.com/a");
+    t.includes(sh, "Extrait & détails AuraCode");
+    t.includes(sh, "https://direct.example.org/b");
+    t.includes(await TOOLS.web_search.run({}), "Argument manquant");
+    const page = await TOOLS.fetch_url.run({ url: "https://example.com/page" });
+    t.includes(page, "Titre : Page test");
+    t.includes(page, "Bonjour");
+    t.includes(page, "Un & deux éléments.");
+    t.ok(!page.includes("alert") && !page.includes("color:red"), "script et style retirés");
+    const js = await TOOLS.fetch_url.run({ url: "https://example.com/data.json" });
+    t.includes(js, '"ok": true');
+    const bin = await TOOLS.fetch_url.run({ url: "https://example.com/img.png" });
+    t.includes(bin, "Contenu binaire non affiché");
+    t.includes(bin, "image/png");
+    t.includes(await TOOLS.fetch_url.run({}), "Argument manquant");
+    let bad = null;
+    try { await TOOLS.fetch_url.run({ url: "file:///etc/passwd" }); } catch (e) { bad = e; }
+    t.ok(bad && /invalide/i.test(bad.message), "file:// refusé");
+    let h404 = null;
+    try { await TOOLS.fetch_url.run({ url: "https://example.com/erreur" }); } catch (e) { h404 = e; }
+    t.ok(h404 && /HTTP 404/.test(h404.message), "erreur HTTP remontée");
+    const redir = await TOOLS.fetch_url.run({ url: "https://example.com/redir" });
+    t.includes(redir, "Titre : Page test", "redirection suivie");
+    let redirLocal = null;
+    try { await TOOLS.fetch_url.run({ url: "https://example.com/redir-local" }); } catch (e) { redirLocal = e; }
+    t.ok(redirLocal && /local|privé/i.test(redirLocal.message), "redirection vers le réseau local refusée");
+    t.ok(mock.calls.every((c) => !c.url.includes("127.0.0.1")), "aucune requête vers 127.0.0.1");
+    let local = null;
+    try { await TOOLS.fetch_url.run({ url: "http://localhost:3000/admin" }); } catch (e) { local = e; }
+    t.ok(local && /local|privé/i.test(local.message), "localhost refusé");
+    let priv = null;
+    try { await TOOLS.fetch_url.run({ url: "http://192.168.1.1/" }); } catch (e) { priv = e; }
+    t.ok(priv && /local|privé/i.test(priv.message), "IP privée refusée");
+  });
+
+  test("web_search se rabat sur Bing et gère l'absence de résultat", async (t) => {
+    let calls = 0;
+    t.mockFetch((url) => {
+      calls++;
+      if (url.startsWith("https://lite.duckduckgo.com/")) return new Response("<html><body>captcha</body></html>", { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+      if (url.startsWith("https://www.bing.com/search")) return new Response(`<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&&u=a1aHR0cHM6Ly9leGFtcGxlLm9yZy9wYWdl&ntb=1">Exemple</a></h2><p>Un <strong>extrait</strong>.</p></li>`, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+      return undefined;
+    });
+    const res = await webSearch("exemple");
+    t.includes(res, "https://example.org/page");
+    t.includes(res, "Exemple");
+    t.includes(res, "Un extrait.");
+    t.eq(calls, 2, "deux moteurs essayés");
+  });
+
+  test("web_search sans résultat", async (t) => {
+    t.mockFetch(() => new Response("<html><body>rien</body></html>", { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } }));
+    t.includes(await webSearch("introuvable-xyz"), "Aucun résultat web");
+  });
+
+  test("web_search signale les blocages anti-bot et les résultats hors sujet", async (t) => {
+    t.mockFetch((url) => {
+      if (url.startsWith("https://lite.duckduckgo.com/")) return new Response("<html><body>Select all squares containing a duck</body></html>", { status: 202, headers: { "Content-Type": "text/html; charset=utf-8" } });
+      if (url.startsWith("https://www.bing.com/search")) return new Response(`<li class="b_algo"><h2><a href="https://fr.wikipedia.org/wiki/Armenie">Arménie</a></h2><p>Présidents d'Arménie.</p></li>`, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+      return undefined;
+    });
+    let err = null;
+    try { await webSearch("auracode github Grungyyt"); } catch (e) { err = e; }
+    t.ok(err && /Recherche web impossible/.test(err.message), "erreur claire si aucun moteur ne donne de résultat fiable");
+    t.ok(err && /anti-bot/.test(err.message) && /non pertinents/.test(err.message), "raisons détaillées");
+  });
+
+  test("web_search utilise BRAVE_API_KEY si présent", async (t) => {
+    const old = process.env.BRAVE_API_KEY;
+    process.env.BRAVE_API_KEY = "brave-test";
+    try {
+      const mock = t.mockFetch((url, init) => {
+        if (url.startsWith("https://api.search.brave.com/res/v1/web/search")) {
+          t.eq(init.headers["X-Subscription-Token"], "brave-test");
+          t.includes(url, "q=auracode");
+          return jsonResponse({ web: { results: [{ title: "AuraCode <b>GitHub</b>", url: "https://github.com/Grungyyt/auracode", description: "Projet <b>AuraCode</b>." }] } });
+        }
+        return undefined;
+      });
+      const res = await webSearch("auracode");
+      t.includes(res, "AuraCode GitHub");
+      t.includes(res, "https://github.com/Grungyyt/auracode");
+      t.eq(mock.calls.length, 1, "pas de repli si Brave répond");
+    } finally {
+      if (old === undefined) delete process.env.BRAVE_API_KEY;
+      else process.env.BRAVE_API_KEY = old;
+    }
   });
 });
 
@@ -1299,6 +1474,7 @@ group("interface terminal (Screen)", () => {
     t.includes(txt, "file d'attente");
     t.includes(txt, "PgUp PgDn");
     t.includes(txt, "Clic sur un lien");
+    t.includes(txt, "cherche sur internet");
     const names = COMMANDS.map((c) => c.name);
     for (const cmd of ["/help", "/new", "/effort", "/queue", "/update", "/copy", "/export", "/theme"]) {
       t.includes(names, cmd, "commande déclarée " + cmd);
