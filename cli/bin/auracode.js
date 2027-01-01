@@ -22,7 +22,7 @@ const CONFIG_FILE = path.join(HOME, "config.json");
 const SESSIONS_FILE = path.join(HOME, "sessions.json");
 const HIST_FILE = path.join(HOME, "history.json");
 
-const PKG = { version: "27.1.0.0.28" };
+const PKG = { version: "27.1.0.0.29" };
 const DISCORD_CLIENT_ID = "1560995251307552848";
 let discordSock = null;
 let discordReady = false;
@@ -751,6 +751,161 @@ const truncVis = (s, w) => {
   }
   return out + P.reset;
 };
+// ---------- Liens et chemins cliquables ----------
+const clickPathCache = new Map();
+const clickPathExists = (p) => {
+  const now = Date.now();
+  const hit = clickPathCache.get(p);
+  if (hit && now - hit.t < 4000) return hit.v;
+  let v = false;
+  try { v = !!p && fs.existsSync(p); } catch { v = false; }
+  if (clickPathCache.size > 600) clickPathCache.clear();
+  clickPathCache.set(p, { t: now, v });
+  return v;
+};
+// Retourne le chemin absolu d'un fichier/dossier existant, ou null.
+const resolveClickPath = (raw) => {
+  let s = String(raw == null ? "" : raw).trim();
+  if (s.startsWith("@")) s = s.slice(1);
+  if (!s) return null;
+  if (/^file:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      let p = decodeURIComponent(u.pathname || "");
+      if (u.hostname && process.platform === "win32") p = "\\\\" + u.hostname + p.replace(/\//g, "\\");
+      s = p;
+      if (process.platform === "win32" && /^\/[A-Za-z]:/.test(s)) s = s.slice(1);
+    } catch { return null; }
+  }
+  if (s === "~") s = os.homedir();
+  else if (/^~[\\/]/.test(s)) s = path.join(os.homedir(), s.slice(1));
+  if (process.platform === "win32" && /^\/[A-Za-z]:[\\/]/.test(s)) s = s.slice(1);
+  let abs;
+  try { abs = path.isAbsolute(s) ? path.normalize(s) : path.resolve(process.cwd(), s); } catch { return null; }
+  return clickPathExists(abs) ? abs : null;
+};
+const looksLikePath = (raw) => {
+  const s = String(raw || "");
+  if (!s || s.length > 300 || /^[\\/]+$/.test(s)) return false;
+  if (/[\\/]/.test(s)) return true;
+  if (/^~/.test(s)) return true;
+  if (/^[A-Za-z]:/.test(s)) return true;
+  if (/^\.[A-Za-z0-9_]/.test(s)) return true;
+  return /^[A-Za-z0-9_@-][\w.@+-]*\.[A-Za-z0-9]{1,10}$/.test(s);
+};
+// TLD courants acceptés pour les liens sans http(s):// (ex. www.exemple.fr, ia.vth-mc.fr/page).
+const CLICK_URL_TLDS = new Set("com org net fr io dev app ai gg tv me info co uk de be ch ca es it nl eu xyz site online cloud fun group tech pro link ly to sh mc shop store blog page website space live world today life vip gov edu us au br jp ru pl pt se no re pm yt gl mobi biz name fandom".split(" "));
+// Enlève la ponctuation finale et les fermetures non équilibrées d'un lien.
+const trimUrlTarget = (raw) => {
+  let s = String(raw || "");
+  let cut = true;
+  while (cut && s) {
+    cut = false;
+    const last = s[s.length - 1];
+    if (".,;:!?*_~".includes(last)) { s = s.slice(0, -1); cut = true; }
+    else if (last === ")" && s.split("(").length < s.split(")").length) { s = s.slice(0, -1); cut = true; }
+    else if (last === "]" && s.split("[").length < s.split("]").length) { s = s.slice(0, -1); cut = true; }
+    else if (last === "}" && s.split("{").length < s.split("}").length) { s = s.slice(0, -1); cut = true; }
+  }
+  return s;
+};
+// Essaie un chemin en retirant d'abord les marques de citation/emphase, puis la ponctuation
+// et les fermetures une par une : un dossier « (copie) » existant garde sa parenthèse.
+const resolvePathCandidate = (raw) => {
+  const src = String(raw || "");
+  let len = src.length;
+  const stripEmphasis = () => { while (len > 0 && /["'`*]/.test(src[len - 1])) len--; };
+  stripEmphasis();
+  for (let tries = 0; tries < 8 && len > 1; tries++) {
+    const cand = src.slice(0, len);
+    if (looksLikePath(cand)) {
+      const lm = /^(.+?):(\d+)(?::\d+)?$/.exec(cand);
+      const probe = lm ? lm[1] : cand;
+      const abs = resolveClickPath(probe);
+      if (abs) return { text: probe, target: abs };
+    }
+    if (!/[.,;:!?)\]}*_~]/.test(src[len - 1])) break;
+    len--;
+    stripEmphasis();
+  }
+  return null;
+};
+// Détecte les liens http(s)/file, les domaines sans http(s):// et les chemins existants
+// dans une ligne de texte visible. Renvoie [{ start, end, kind: "url"|"path", target }].
+function findClickTargets(text) {
+  const s = String(text || "");
+  const spans = [];
+  if (!s) return spans;
+  const overlap = (a, b) => spans.some((x) => !(b <= x.start || a >= x.end));
+  const add = (start, end, kind, target) => {
+    if (end <= start || start < 0 || end > s.length || overlap(start, end)) return;
+    spans.push({ start, end, kind, target });
+  };
+  // 1) Liens explicites http(s):// ou file:// ; la ponctuation finale est retirée.
+  const urlRe = /(?:https?:\/\/|file:\/\/)[^\s<>"'`]+/gi;
+  let m;
+  while ((m = urlRe.exec(s))) {
+    const raw = trimUrlTarget(m[0]);
+    if (raw.length <= 8) continue;
+    if (/^file:\/\//i.test(raw)) {
+      const abs = resolveClickPath(raw);
+      if (abs) add(m.index, m.index + raw.length, "path", abs);
+    } else {
+      add(m.index, m.index + raw.length, "url", raw);
+    }
+  }
+  // 1b) Liens sans http(s):// (www.exemple.fr, ia.vth-mc.fr/page).
+  const bareRe = /(?<![\w@/.-])(?:www\.)?[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,12}(?::\d+)?(?:\/[^\s<>"'`]*)?/g;
+  while ((m = bareRe.exec(s))) {
+    const raw = trimUrlTarget(m[0]);
+    if (raw.length < 4 || overlap(m.index, m.index + raw.length)) continue;
+    const host = raw.replace(/^[a-z]+:\/\//i, "").split("/")[0].replace(/:\d+$/, "");
+    const tld = host.slice(host.lastIndexOf(".") + 1).toLowerCase();
+    if (!CLICK_URL_TLDS.has(tld)) continue;
+    add(m.index, m.index + raw.length, "url", "https://" + raw);
+  }
+  // 2) Chemins entre guillemets, apostrophes ou accents graves (espaces permis).
+  const quotedRe = /"([^"\n]{1,300})"|'([^'\n]{1,300})'|`([^`\n]{1,300})`/g;
+  while ((m = quotedRe.exec(s))) {
+    const inner = m[1] || m[2] || m[3] || "";
+    const lead = inner.length - inner.replace(/^@/, "").length;
+    const cand = inner.slice(lead);
+    if (!looksLikePath(cand)) continue;
+    const hit = resolvePathCandidate(cand);
+    if (hit) add(m.index + 1 + lead, m.index + 1 + lead + hit.text.length, "path", hit.target);
+  }
+  // 3) Chemins « forts » (absolu, ~, lecteur Windows, UNC, relatif avec /) pouvant contenir des espaces.
+  const strongRe = /(^|[\s(\[{"'`@*_])((?:[A-Za-z]:[\\/]|\\\\[^\\\s]+\\|~[\\/]|\.{1,2}[\\/]|\/(?![\s\/])|[\w.-]+[\\/]))/g;
+  while ((m = strongRe.exec(s))) {
+    const start = m.index + m[1].length;
+    if (overlap(start, start + 1)) continue;
+    const maxEnd = Math.min(s.length, start + 300);
+    let best = null;
+    let end = start;
+    for (let words = 0; words < 12 && end < maxEnd; words++) {
+      let next = end;
+      while (next < maxEnd && !/\s/.test(s[next])) next++;
+      const rawCand = s.slice(start, next);
+      const hit = resolvePathCandidate(rawCand);
+      if (hit) best = { start, end: start + hit.text.length, target: hit.target };
+      if (next >= maxEnd) break;
+      if (best && /[.!?]$/.test(rawCand)) break;
+      end = next;
+      while (end < maxEnd && /\s/.test(s[end])) end++;
+    }
+    if (best) add(best.start, best.end, "path", best.target);
+  }
+  // 4) Jetons simples : chemins relatifs, noms de fichiers avec extension, chemin:ligne.
+  const tokRe = /\S+/g;
+  while ((m = tokRe.exec(s))) {
+    let tok = m[0], start = m.index;
+    while (/^[(\[{<"'`@*]/.test(tok)) { tok = tok.slice(1); start++; }
+    if (!tok || overlap(start, start + tok.length)) continue;
+    const hit = resolvePathCandidate(tok);
+    if (hit) add(start, start + hit.text.length, "path", hit.target);
+  }
+  return spans.sort((a, b) => a.start - b.start);
+}
 // Markdown inline minimal : gras, code, titres, citations.
 const mdInline = (s) => String(s || "")
   .replace(/`([^`\n]+)`/g, (_, c) => P.lemon + c + P.reset)
@@ -1225,6 +1380,31 @@ function wrapText(text, width) {
       line = line.slice(cut).replace(/^ +/, "");
     }
     out.push(line);
+  }
+  return out;
+}
+// Comme wrapText, mais garde l'offset de départ de chaque ligne dans le texte (tabulations -> 4 espaces).
+function wrapLines(text, width) {
+  const src = String(text == null ? "" : text).replace(/\t/g, "    ");
+  const w = Math.max(1, width);
+  const out = [];
+  let pos = 0;
+  for (;;) {
+    const nl = src.indexOf("\n", pos);
+    const end = nl < 0 ? src.length : nl;
+    let start = pos;
+    if (start === end) out.push({ text: "", start });
+    while (end - start > w) {
+      const rel = src.slice(start, end).lastIndexOf(" ", w);
+      const cut = rel > 0 ? rel : w;
+      out.push({ text: src.slice(start, start + cut), start });
+      start += cut;
+      while (start < end && src[start] === " ") start++;
+      if (start === end) out.push({ text: "", start });
+    }
+    if (start < end) out.push({ text: src.slice(start, end), start });
+    if (nl < 0) break;
+    pos = nl + 1;
   }
   return out;
 }
@@ -2413,13 +2593,33 @@ async function skillsInstall(token, opts = {}) {
   if (opts.activate !== false) skillsActivate(id, true);
   return { ...s, url };
 }
-function openUrl(url) {
+function openWith(cmd, args) {
   return new Promise((resolve, reject) => {
-    const u = String(url || "").trim();
-    if (!/^https?:\/\//i.test(u)) return reject(new Error("Lien invalide."));
-    const cmd = process.platform === "win32" ? `start "" "${u}"` : process.platform === "darwin" ? `open "${u}"` : `xdg-open "${u}"`;
-    exec(cmd, { timeout: 15000 }, (e) => (e ? reject(e) : resolve(null)));
+    let child;
+    try { child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true }); }
+    catch (e) { reject(e); return; }
+    let done = false;
+    child.once("error", (e) => { if (!done) { done = true; reject(e); } });
+    child.once("spawn", () => { if (!done) { done = true; } try { child.unref(); } catch { /* ignore */ } resolve(null); });
   });
+}
+function openUrl(url) {
+  const u = String(url || "").trim();
+  if (!/^https?:\/\//i.test(u)) return Promise.reject(new Error("Lien invalide."));
+  if (process.platform === "win32") return openWith("rundll32", ["url.dll,FileProtocolHandler", u]);
+  return openWith(process.platform === "darwin" ? "open" : "xdg-open", [u]);
+}
+// Ouvre un fichier ou un dossier existant avec le programme par défaut.
+function openPath(p) {
+  const raw = String(p || "").trim();
+  if (!raw) return Promise.reject(new Error("Chemin vide."));
+  let abs;
+  try { abs = path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(process.cwd(), raw); } catch (e) { return Promise.reject(e); }
+  let exists = false;
+  try { exists = fs.existsSync(abs); } catch { exists = false; }
+  if (!exists) return Promise.reject(new Error("Fichier introuvable : " + abs));
+  const cmd = process.platform === "win32" ? "explorer.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+  return openWith(cmd, [abs]).then(() => abs);
 }
 function sessionSpend(messages) {
   // Même calcul que la barre de statut (ui.js) : total tokens estimés de la conversation.
@@ -2567,14 +2767,11 @@ const TOOLS = {
     desc: "Ouvre un fichier/dossier avec le programme par défaut (demande confirmation). Args: {path}",
     run: async ({ path: p }, ui) => {
       const abs = inside(p);
-      const plat = process.platform;
-      const cmd = plat === "win32" ? `start "" "${abs}"` : plat === "darwin" ? `open "${abs}"` : `xdg-open "${abs}"`;
       if (denyHit(ui, "open_file")) return DENY_MSG("open_file");
       let okO = ui.permitted && ui.permitted("open_file") ? true : await ui.confirm(`Ouvrir ${p} ?`, !!(ui && ui.permit));
       if (okO === "always" && ui.permit) { ui.permit("open_file"); okO = true; }
       if (!okO) return "Annulé par l'utilisateur.";
-      await new Promise((resolve, reject) =>
-        exec(cmd, { timeout: 15000 }, (e) => (e ? reject(e) : resolve(null))));
+      await openPath(abs);
       return "Ouvert : " + p;
     },
   },
@@ -2799,6 +2996,40 @@ async function cmdUninstall() {
 }
 // cli/src/ui.js — affichage terminal : Screen, splash, modales, canvas.
 // Bundlé : symboles partagés fournis par shared.js (même portée finale).
+
+// Souligne des plages (offsets en caractères visibles) dans une ligne déjà colorée.
+function underlineSpans(ansi, spans) {
+  const ranges = [];
+  for (const sp of (spans || []).slice().sort((a, b) => a.start - b.start)) {
+    if (!sp || sp.end <= sp.start) continue;
+    const last = ranges[ranges.length - 1];
+    if (last && sp.start <= last.end) last.end = Math.max(last.end, sp.end);
+    else ranges.push({ start: sp.start, end: sp.end });
+  }
+  const src = String(ansi || "");
+  if (!ranges.length) return src;
+  let out = "", col = 0, ri = 0, active = false, i = 0;
+  while (i < src.length) {
+    if (src[i] === "\x1b" && src[i + 1] === "[") {
+      const m = /^\x1b\[[0-9;]*m/.exec(src.slice(i));
+      if (m) {
+        out += m[0];
+        i += m[0].length;
+        if (active) {
+          const params = m[0].slice(2, -1).split(";");
+          if (params.includes("0") || params.includes("24")) out += "\x1b[4m";
+        }
+        continue;
+      }
+    }
+    while (active && ri < ranges.length && col >= ranges[ri].end) { out += "\x1b[24m"; active = false; ri++; }
+    if (!active && ri < ranges.length && col >= ranges[ri].start && col < ranges[ri].end) { out += "\x1b[4m"; active = true; }
+    out += src[i];
+    col++; i++;
+  }
+  if (active) out += "\x1b[24m";
+  return out;
+}
 
 function adLine(W) {
   const txt = "✨ Propulsé par AutoAI, un produit de VTH AI — Aura à ton service !";
@@ -3376,6 +3607,7 @@ class Screen {
     this.lastMaxScroll = 0;
     this.lastViewH = 10;
     this._mouseBuf = null;
+    this._clickTargets = [];
     this.thinkSec = null;
     this.quotaText = "";
     this.quotaPct = 0;
@@ -3519,6 +3751,7 @@ class Screen {
       "Ctrl+P palette • F1 aide • F2 API • F3 session",
       "Molette / PgUp PgDn : remonter le chat • Échap annuler",
       "Pendant une réponse : Entrée ajoute à la file d'attente",
+      "Clic sur un lien ou un chemin : ouvrir",
       "Shift + souris : sélectionner/copier le texte",
       "Ctrl+C quitter • @fichier joindre • /help commandes",
     ];
@@ -3758,6 +3991,24 @@ class Screen {
     this.render();
   }
 
+  openClickTarget(t) {
+    if (!t) return;
+    const fail = (e) => { try { this.sys("Ouvrir impossible : " + (e && e.message ? e.message : String(e))); } catch { /* ignore */ } };
+    try {
+      const p = t.kind === "url" ? openUrl(t.target) : openPath(t.target);
+      if (p && typeof p.catch === "function") p.catch(fail);
+    } catch (e) { fail(e); }
+  }
+
+  handleClick(col, row) {
+    if (this.modal) return;
+    const li = row - 2; // ligne 1 = en-tête, lignes 2.. = zone de chat
+    const c = col - 1;
+    if (li < 0 || li >= (this.lastViewH || 0) || c < 0) return;
+    const hit = (this._clickTargets || []).find((t) => t.line === li && c >= t.start && c < t.end);
+    if (hit) this.openClickTarget(hit);
+  }
+
   thinking(sec) {
     this.thinkSec = sec;
     this.render();
@@ -3822,7 +4073,7 @@ class Screen {
     const boxW = Math.min(64, Math.max(12, chatW - 8));
     const innerW = Math.max(8, boxW - 4);
     const lines = [];
-    const push = (vis, out) => lines.push({ vis, out: out === undefined ? vis : out });
+    const push = (vis, out, targets) => lines.push({ vis, out: out === undefined ? vis : out, targets: targets && targets.length ? targets : null });
     for (const m of this.messages) {
       if (m.role === "art") {
         for (const wl of String(m.text || "").split("\n")) {
@@ -3836,11 +4087,19 @@ class Screen {
       }
       if (m.role === "system") {
         // Bloc centré d'un seul tenant : les lignes coupées restent alignées entre elles.
-        const sw = wrapText("· " + m.text, Math.max(8, chatW - 8));
-        const swMax = Math.max(...sw.map((l) => l.length), 0);
+        const sysSrc = "· " + String(m.text == null ? "" : m.text);
+        const found = findClickTargets(sysSrc.replace(/\t/g, "    "));
+        const swl = wrapLines(sysSrc, Math.max(8, chatW - 8));
+        const swMax = Math.max(...swl.map((l) => l.text.length), 0);
         const spad = " ".repeat(Math.max(0, Math.floor((chatW - swMax) / 2)));
-        for (const wl of sw) {
-          push(spad + wl, P.dim + spad + wl + P.reset);
+        for (const wl of swl) {
+          const ts = [];
+          const lineEnd = wl.start + wl.text.length;
+          for (const t of found) {
+            const a = Math.max(t.start, wl.start), b = Math.min(t.end, lineEnd);
+            if (b > a) ts.push({ start: a - wl.start + spad.length, end: b - wl.start + spad.length, kind: t.kind, target: t.target });
+          }
+          push(spad + wl.text, P.dim + spad + wl.text + P.reset, ts);
         }
         push("", "");
         continue;
@@ -3856,7 +4115,8 @@ class Screen {
         const maxCols = Math.max(8, chatW - 6);
         for (const ol of outs) {
           const t = ol.slice(0, maxCols);
-          push("  " + t, P.dim + "  ⎿ " + P.reset + P.dim + t + P.reset);
+          const ts = findClickTargets(t).map((x) => ({ ...x, start: x.start + 4, end: x.end + 4 }));
+          push("  " + t, P.dim + "  ⎿ " + P.reset + P.dim + t + P.reset, ts);
         }
         const rest = outAll.length - outs.length;
         if (rest > 0) push("", P.dim + `  ⎿ … +${rest} lignes` + P.reset);
@@ -3881,13 +4141,24 @@ class Screen {
       }
       if (!segParts.length) segParts.push({ t: "text", s: m.text });
       const wrapped = [];
+      const cutTargets = (targets, wl) => {
+        const outT = [];
+        const lineEnd = wl.start + wl.text.length;
+        for (const t of targets) {
+          const a = Math.max(t.start, wl.start), b = Math.min(t.end, lineEnd);
+          if (b > a) outT.push({ start: a - wl.start, end: b - wl.start, kind: t.kind, target: t.target });
+        }
+        return outT;
+      };
       for (const sg of segParts) {
+        const src = String(sg.s == null ? "" : sg.s).replace(/\t/g, "    ");
+        const targets = findClickTargets(src);
         if (sg.t === "code") {
           wrapped.push({ fence: true, lang: sg.lang, label: true });
-          for (const wl of wrapText(sg.s, innerW)) wrapped.push({ fence: true, lang: sg.lang, line: wl });
+          for (const wl of wrapLines(sg.s, innerW)) wrapped.push({ fence: true, lang: sg.lang, line: wl.text, targets: cutTargets(targets, wl) });
           wrapped.push({ fence: true, lang: sg.lang, end: true });
         } else {
-          for (const wl of wrapText(sg.s, innerW)) wrapped.push({ fence: false, line: wl });
+          for (const wl of wrapLines(sg.s, innerW)) wrapped.push({ fence: false, line: wl.text, targets: cutTargets(targets, wl) });
         }
       }
       if (!wrapped.length) wrapped.push({ fence: false, line: "" });
@@ -3899,6 +4170,7 @@ class Screen {
       const headPlain = `${mine ? "Toi" : "Aura"} • ${m.time || ""}`;
       const headOut = nameColor + P.bold + (mine ? "Toi" : "Aura") + P.reset + P.dim + ` • ${m.time || ""}` + P.reset;
       const rowsV = [headPlain, top];
+      const rowsT = [[], []];
       const fmt = (wl) => (m.role === "assistant" ? mdInline(wl) : wl);
       const rowsO = [headOut, border + top + P.reset];
       for (const w of wrapped) {
@@ -3906,36 +4178,59 @@ class Screen {
           const lbl = ("◈ " + (w.lang || "code")).slice(0, bw);
           rowsV.push(`│ ${padEnd(lbl)} │`);
           rowsO.push(border + "│ " + P.reset + P.bold + P.lavender + padEnd(lbl) + P.reset + border + " │" + P.reset);
+          rowsT.push([]);
         } else if (w.end) {
           rowsV.push(bot);
           rowsO.push(border + bot + P.reset);
+          rowsT.push([]);
         } else if (w.fence) {
           rowsV.push(`│ ${padEnd(w.line)} │`);
           rowsO.push(border + "│ " + P.reset + P.lemon + padEnd(w.line) + P.reset + border + " │" + P.reset);
+          rowsT.push((w.targets || []).map((t) => ({ ...t, start: t.start + 2, end: t.end + 2 })));
         } else {
           const wl = w.line;
+          const padded = padEnd(wl);
+          const shown = fmt(padded);
           rowsV.push(`│ ${padEnd(wl)} │`);
-          rowsO.push(border + "│ " + P.reset + fmt(padEnd(wl)) + border + " │" + P.reset);
+          rowsO.push(border + "│ " + P.reset + shown + border + " │" + P.reset);
+          // mdInline retire les marqueurs Markdown : on retrouve chaque morceau cliquable dans le texte affiché.
+          const dispPlain = stripAnsi(shown);
+          const mapped = [];
+          let cursor = 0;
+          for (const t of (w.targets || [])) {
+            const piece = wl.slice(t.start, t.end);
+            if (!piece) continue;
+            const idx = dispPlain.indexOf(piece, cursor);
+            if (idx < 0) continue;
+            mapped.push({ start: idx + 2, end: idx + piece.length + 2, kind: t.kind, target: t.target });
+            cursor = idx + piece.length;
+          }
+          rowsT.push(mapped);
         }
       }
       // Un bloc de code en fin de bulle ferme déjà le cadre (w.end) : pas de double bordure.
       if (!(wrapped.length && wrapped[wrapped.length - 1].end)) {
         rowsV.push(bot);
         rowsO.push(border + bot + P.reset);
+        rowsT.push([]);
       }
       rowsV.push("");
       rowsO.push("");
+      rowsT.push([]);
       if (m.meta && !mine) {
         const meta = `${m.time || ""} · ${(m.meta.ms || 0).toFixed(1)}s · ~${m.meta.tok || 0} tok`;
         rowsV.push("  " + meta, "");
         rowsO.push("  " + P.dim + meta + P.reset, "");
+        rowsT.push([], []);
       } else {
         rowsV.push("");
         rowsO.push("");
+        rowsT.push([]);
       }
       rowsV.forEach((v, i) => {
         const left = mine ? " ".repeat(Math.max(0, chatW - v.length - 1)) : " ";
-        push(left + v, left + rowsO[i]);
+        const ts = (rowsT[i] || []).map((t) => ({ ...t, start: t.start + left.length, end: t.end + left.length }));
+        push(left + v, left + rowsO[i], ts);
       });
     }
     const total = lines.length;
@@ -4070,18 +4365,27 @@ class Screen {
     const msgW = chatW;
     const showBar = !sb && !this.modal && maxScroll > 0;
     const thumbAt = showBar ? Math.round((this.viewTop / Math.max(1, maxScroll)) * (viewH - 1)) : -1;
+    this._clickTargets = [];
     visible.forEach((l, i) => {
-      let row = l ? l.out : "";
+      const limitW = sb ? msgW : showBar ? W - 1 : W;
+      const chatRow = truncVis(l ? l.out : "", limitW);
+      let spans = null;
+      if (!this.modal && l) {
+        const clip = (t) => ({ ...t, end: Math.min(t.end, limitW) });
+        const usable = (t) => t.start < limitW && t.end > t.start;
+        spans = (l.targets && l.targets.length ? l.targets.map(clip) : findClickTargets(stripAnsi(chatRow)).map(clip)).filter(usable);
+      }
+      let row = chatRow;
+      if (spans && spans.length) {
+        for (const sp of spans) this._clickTargets.push({ line: i, start: sp.start, end: sp.end, kind: sp.kind, target: sp.target });
+        row = underlineSpans(chatRow, spans);
+      }
       if (sb) {
-        const cut = truncVis(row, msgW);
-        const vlen = Math.min(stripAnsi(row).length, msgW);
-        row = cut + " ".repeat(Math.max(0, msgW - vlen)) + P.dim + "▏" + P.reset + (sb.rows[i] || "");
+        const vlen = Math.min(stripAnsi(chatRow).length, msgW);
+        row = row + " ".repeat(Math.max(0, msgW - vlen)) + P.dim + "▏" + P.reset + (sb.rows[i] || "");
       } else if (showBar) {
-        const cut = truncVis(row, W - 1);
-        const vlen = Math.min(stripAnsi(row).length, W - 1);
-        row = cut + " ".repeat(Math.max(0, W - 1 - vlen)) + (i === thumbAt ? P.lavender + "█" + P.reset : P.dim + "│" + P.reset);
-      } else {
-        row = truncVis(row, W);
+        const vlen = Math.min(stripAnsi(chatRow).length, W - 1);
+        row = row + " ".repeat(Math.max(0, W - 1 - vlen)) + (i === thumbAt ? P.lavender + "█" + P.reset : P.dim + "│" + P.reset);
       }
       out += nl(row);
     });
@@ -4322,12 +4626,14 @@ class Screen {
     if (this._mouseBuf !== null) {
       if (str && /^[0-9;Mm]$/.test(str)) {
         this._mouseBuf += str;
-        const mm = /^(\d+);\d+;\d+[Mm]$/.exec(this._mouseBuf);
+        const mm = /^(\d+);(\d+);(\d+)([Mm])$/.exec(this._mouseBuf);
         if (mm) {
-          const btn = parseInt(mm[1], 10) & ~28;
+          const rawBtn = parseInt(mm[1], 10);
+          const btn = rawBtn & ~28;
           this._mouseBuf = null;
           if (btn === 64) this.scrollBy(3);
           else if (btn === 65) this.scrollBy(-3);
+          else if (rawBtn === 0 && mm[4] === "M") this.handleClick(parseInt(mm[2], 10), parseInt(mm[3], 10));
           return;
         }
         if (this._mouseBuf.length > 24) this._mouseBuf = null;

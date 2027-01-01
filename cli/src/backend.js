@@ -867,13 +867,33 @@ async function skillsInstall(token, opts = {}) {
   if (opts.activate !== false) skillsActivate(id, true);
   return { ...s, url };
 }
-function openUrl(url) {
+function openWith(cmd, args) {
   return new Promise((resolve, reject) => {
-    const u = String(url || "").trim();
-    if (!/^https?:\/\//i.test(u)) return reject(new Error("Lien invalide."));
-    const cmd = process.platform === "win32" ? `start "" "${u}"` : process.platform === "darwin" ? `open "${u}"` : `xdg-open "${u}"`;
-    exec(cmd, { timeout: 15000 }, (e) => (e ? reject(e) : resolve(null)));
+    let child;
+    try { child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true }); }
+    catch (e) { reject(e); return; }
+    let done = false;
+    child.once("error", (e) => { if (!done) { done = true; reject(e); } });
+    child.once("spawn", () => { if (!done) { done = true; } try { child.unref(); } catch { /* ignore */ } resolve(null); });
   });
+}
+function openUrl(url) {
+  const u = String(url || "").trim();
+  if (!/^https?:\/\//i.test(u)) return Promise.reject(new Error("Lien invalide."));
+  if (process.platform === "win32") return openWith("rundll32", ["url.dll,FileProtocolHandler", u]);
+  return openWith(process.platform === "darwin" ? "open" : "xdg-open", [u]);
+}
+// Ouvre un fichier ou un dossier existant avec le programme par défaut.
+function openPath(p) {
+  const raw = String(p || "").trim();
+  if (!raw) return Promise.reject(new Error("Chemin vide."));
+  let abs;
+  try { abs = path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(process.cwd(), raw); } catch (e) { return Promise.reject(e); }
+  let exists = false;
+  try { exists = fs.existsSync(abs); } catch { exists = false; }
+  if (!exists) return Promise.reject(new Error("Fichier introuvable : " + abs));
+  const cmd = process.platform === "win32" ? "explorer.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+  return openWith(cmd, [abs]).then(() => abs);
 }
 function sessionSpend(messages) {
   // Même calcul que la barre de statut (ui.js) : total tokens estimés de la conversation.
@@ -1021,14 +1041,11 @@ const TOOLS = {
     desc: "Ouvre un fichier/dossier avec le programme par défaut (demande confirmation). Args: {path}",
     run: async ({ path: p }, ui) => {
       const abs = inside(p);
-      const plat = process.platform;
-      const cmd = plat === "win32" ? `start "" "${abs}"` : plat === "darwin" ? `open "${abs}"` : `xdg-open "${abs}"`;
       if (denyHit(ui, "open_file")) return DENY_MSG("open_file");
       let okO = ui.permitted && ui.permitted("open_file") ? true : await ui.confirm(`Ouvrir ${p} ?`, !!(ui && ui.permit));
       if (okO === "always" && ui.permit) { ui.permit("open_file"); okO = true; }
       if (!okO) return "Annulé par l'utilisateur.";
-      await new Promise((resolve, reject) =>
-        exec(cmd, { timeout: 15000 }, (e) => (e ? reject(e) : resolve(null))));
+      await openPath(abs);
       return "Ouvert : " + p;
     },
   },

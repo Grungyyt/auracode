@@ -69,6 +69,7 @@ const EXPORTS = [
   "exportTxt", "exportHtml", "findMatches", "fmtSize", "loadJson", "saveJson",
   "notifClean", "extractQuestion", "replyAsksQuestion", "notifTerminalSeq", "notifCommand", "sendNotification", "notifyTaskDone", "notifyTurnEnd", "notifyQuestion",
   "Screen", "COMMANDS", "handleBusyCommand", "CONFIG_FILE",
+  "findClickTargets", "wrapLines", "openPath", "underlineSpans",
 ];
 function loadApp(opts = {}) {
   const parts = opts.parts || ["shared.js", "backend.js", "ui.js"];
@@ -97,6 +98,7 @@ const {
   exportTxt, exportHtml, findMatches, fmtSize, loadJson, saveJson,
   notifClean, extractQuestion, replyAsksQuestion, notifTerminalSeq, notifCommand, sendNotification, notifyTaskDone, notifyTurnEnd, notifyQuestion,
   Screen, COMMANDS, handleBusyCommand, CONFIG_FILE,
+  findClickTargets, wrapLines, openPath, underlineSpans,
 } = app;
 
 // ---------- Petits helpers de test ----------
@@ -933,6 +935,160 @@ group("interface terminal (Screen)", () => {
     t.eq(s.input, "x", "le texte normal reprend après une séquence cassée");
   });
 
+  test("wrapLines garde les offsets de wrapText", (t) => {
+    const samples = [
+      ["un deux trois quatre cinq", 8],
+      ["a\n\nb", 3],
+      ["mot " + "x".repeat(20) + " fin", 10],
+      ["  espaces   ici", 6],
+      ["ligne\tavec\ttab", 7],
+      ["fin ", 4],
+      ["abc ", 3],
+      ["", 5],
+      ["ab cd ef", 3],
+    ];
+    for (const [text, width] of samples) {
+      const lines = wrapLines(text, width);
+      t.deepEq(lines.map((l) => l.text), wrapText(text, width), "même découpage : " + JSON.stringify(text));
+      const src = text.replace(/\t/g, "    ");
+      for (const l of lines) t.eq(src.slice(l.start, l.start + l.text.length), l.text, "offset exact");
+    }
+  });
+
+  test("findClickTargets : liens et chemins de fichiers existants", (t) => {
+    const dir = t.tmpDir("clk");
+    const file = path.join(dir, "notes.txt");
+    fs.writeFileSync(file, "ok");
+    const spacedDir = path.join(dir, "Mon Dossier");
+    fs.mkdirSync(spacedDir, { recursive: true });
+    const spaced = path.join(spacedDir, "fichier test.txt");
+    fs.writeFileSync(spaced, "ok");
+    const rel = path.relative(process.cwd(), file);
+    const textUrl = "Voir https://example.com/a?b=1&c=2, ou (https://example.com/x_(y)).";
+    const tu = findClickTargets(textUrl);
+    t.eq(tu.filter((x) => x.kind === "url").length, 2, "deux liens");
+    t.eq(tu[0].target, "https://example.com/a?b=1&c=2", "virgule finale retirée");
+    t.eq(tu[1].target, "https://example.com/x_(y)", "parenthèses équilibrées gardées, point final retiré");
+    t.eq(textUrl.slice(tu[0].start, tu[0].end), tu[0].target);
+    const tq = `Ouvre "${spaced}" puis lis ${rel}:12:5.`;
+    const tqp = findClickTargets(tq).filter((x) => x.kind === "path");
+    t.ok(tqp.some((x) => x.target === spaced), "chemin entre guillemets avec espaces");
+    const hitRel = tqp.find((x) => x.target === file);
+    t.ok(hitRel, "chemin relatif avec :ligne:colonne");
+    t.eq(tq.slice(hitRel.start, hitRel.end), rel, "numéros de ligne exclus du clic");
+    const readme = path.join(process.cwd(), "README.md");
+    if (fs.existsSync(readme)) t.ok(findClickTargets("Lis README.md ici").some((x) => x.target === readme), "nom de fichier du dossier courant");
+    t.eq(findClickTargets("Ouvre /chemin/inexistant/xyz.txt et /skills on web-dev").length, 0, "chemins inexistants et commandes ignorés");
+    const tl = findClickTargets("https://example.com/a/b.js");
+    t.eq(tl.length, 1, "un lien ne produit pas aussi un chemin");
+    t.eq(tl[0].kind, "url");
+  });
+
+  test("findClickTargets : liens sans protocole, emphase et parenthèses", (t) => {
+    const dir = t.tmpDir("clk2");
+    const parenDir = path.join(dir, "Mon Dossier (copie)");
+    fs.mkdirSync(parenDir, { recursive: true });
+    const parenFile = path.join(parenDir, "a.txt");
+    fs.writeFileSync(parenFile, "ok");
+    const simple = path.join(dir, "notes.txt");
+    fs.writeFileSync(simple, "ok");
+    const tw = findClickTargets("Va sur www.example.com et ai.vth-mc.fr/auracode/skills.");
+    const urls = tw.filter((x) => x.kind === "url");
+    t.eq(urls.length, 2, "deux liens sans protocole");
+    t.eq(urls[0].target, "https://www.example.com", "www. complété en https");
+    t.eq(urls[1].target, "https://ai.vth-mc.fr/auracode/skills", "domaine et chemin complétés en https");
+    t.eq(findClickTargets("Écris à a@example.com, lis Node.js et README.md").filter((x) => x.kind === "url").length, 0, "e-mail et noms de fichiers ne sont pas des liens");
+    const tm = findClickTargets("*https://example.com/x* et **https://example.com/y**");
+    t.eq(tm.map((x) => x.target).join(" "), "https://example.com/x https://example.com/y", "emphase Markdown retirée des liens");
+    const tb = findClickTargets("**" + simple + "**");
+    t.eq(tb.length, 1, "chemin en gras détecté");
+    t.eq(tb[0].target, simple, "chemin en gras cible le bon fichier");
+    t.eq(tb[0].start, 2, "étoiles exclues du clic");
+    t.eq(tb[0].end, 2 + simple.length);
+    const tp = findClickTargets("Ouvre " + parenFile + " maintenant");
+    t.eq(tp.length, 1, "chemin avec espace et parenthèses détecté");
+    t.eq(tp[0].target, parenFile, "dossier « (copie) » existant gardé en entier");
+    const tpar = "(voir " + simple + ")";
+    const hitPar = findClickTargets(tpar).find((x) => x.target === simple);
+    t.ok(hitPar, "parenthèse de phrase retirée");
+    t.eq(tpar.slice(hitPar.start, hitPar.end), simple, "parenthèse finale hors du clic");
+    const tf = findClickTargets("file://" + simple + " et file://" + encodeURI(parenFile));
+    t.eq(tf.filter((x) => x.kind === "path").length, 2, "liens file:// de fichiers existants");
+    const oldCwd = process.cwd();
+    try {
+      const work = t.tmpDir("work");
+      const innerDir = path.join(work, "src", "mon dossier");
+      fs.mkdirSync(innerDir, { recursive: true });
+      const inner = path.join(innerDir, "fichier.js");
+      fs.writeFileSync(inner, "ok");
+      process.chdir(work);
+      const tr = findClickTargets("Lis src/mon dossier/fichier.js maintenant");
+      t.eq(tr.length, 1, "chemin relatif non quoté avec espace");
+      t.eq(tr[0].target, inner, "chemin relatif résolu");
+      t.eq(tr[0].end, "Lis ".length + "src/mon dossier/fichier.js".length, "chemin relatif entier cliquable");
+    } finally { process.chdir(oldCwd); }
+  });
+
+  test("clic sur un lien ou un chemin : ouvre la cible, pas ailleurs", async (t) => {
+    const dir = t.tmpDir("clic");
+    const spaced = path.join(dir, "Mon Dossier", "fichier test.txt");
+    fs.mkdirSync(path.dirname(spaced), { recursive: true });
+    fs.writeFileSync(spaced, "ok");
+    const s = makeScreen(t, { cols: 110, rows: 34 });
+    s.messages = [
+      { role: "user", text: "Ouvrir https://example.com/page?x=1&y=2 s'il te plaît", time: "10:00" },
+      { role: "assistant", text: "Fichier : `" + spaced + "`\nLien : https://example.com/docs.", time: "10:01" },
+    ];
+    const opened = [];
+    s.openClickTarget = (x) => opened.push(x);
+    const out = await t.captureStdout(() => s.render());
+    t.ok(out.includes("\x1b[4m"), "les liens et chemins sont soulignés");
+    const targets = s._clickTargets || [];
+    const urlUser = targets.find((x) => x.kind === "url" && x.target === "https://example.com/page?x=1&y=2");
+    t.ok(urlUser, "lien de la bulle utilisateur cliquable");
+    const fileT = targets.find((x) => x.kind === "path" && x.target === spaced);
+    t.ok(fileT, "chemin avec espaces (même coupé par le retour à la ligne) cliquable");
+    const urlDoc = targets.find((x) => x.kind === "url" && x.target === "https://example.com/docs");
+    t.ok(urlDoc, "point final du lien retiré");
+    const clickAt = (span) => {
+      s.handleKey("", { sequence: "\x1b[<" });
+      for (const ch of `0;${span.start + 1};${span.line + 2}M`) s.handleKey(ch, {});
+    };
+    await t.captureStdout(() => clickAt(urlUser));
+    t.eq(opened.length, 1, "clic sur le lien utilisateur");
+    t.eq(opened[0].target, "https://example.com/page?x=1&y=2");
+    opened.length = 0;
+    await t.captureStdout(() => clickAt(fileT));
+    t.eq(opened.length, 1, "clic sur le chemin");
+    t.eq(opened[0].kind, "path");
+    t.eq(opened[0].target, spaced);
+    opened.length = 0;
+    await t.captureStdout(() => {
+      s.handleKey("", { sequence: "\x1b[<" });
+      for (const ch of `0;1;${fileT.line + 2}M`) s.handleKey(ch, {});
+      s.handleKey("", { sequence: "\x1b[<" });
+      for (const ch of `0;${fileT.start + 1};${fileT.line + 2}m`) s.handleKey(ch, {});
+    });
+    t.eq(opened.length, 0, "clic hors cible ou relâchement ignoré");
+    await t.captureStdout(() => {
+      s.openModal("Test", [{ label: "x", value: "x" }], () => {});
+      clickAt(urlUser);
+    });
+    t.eq(opened.length, 0, "clic ignoré quand une modale est ouverte");
+    s.modal = null;
+  });
+
+  test("openPath refuse un chemin absent et underlineSpans réapplique le style après reset", async (t) => {
+    const missing = path.join(t.tmpDir("nope"), "absent.txt");
+    let err = null;
+    try { await openPath(missing); } catch (e) { err = e; }
+    t.ok(err && /introuvable/i.test(err.message), "chemin absent refusé");
+    const styled = underlineSpans("\x1b[32mfoo\x1b[0mbar", [{ start: 0, end: 6 }]);
+    t.includes(styled, "\x1b[0m\x1b[4m", "soulignement réappliqué après reset de couleur");
+    t.ok(styled.endsWith("\x1b[24m"), "soulignement fermé");
+    t.eq(stripAnsi(styled), "foobar", "texte inchangé");
+  });
+
   test("modale : navigation, filtrage et sélection", async (t) => {
     const s = makeScreen(t, { cols: 100, rows: 30 });
     let picked = null;
@@ -1137,6 +1293,7 @@ group("interface terminal (Screen)", () => {
     t.includes(txt, "Aide — raccourcis");
     t.includes(txt, "file d'attente");
     t.includes(txt, "PgUp PgDn");
+    t.includes(txt, "Clic sur un lien");
     const names = COMMANDS.map((c) => c.name);
     for (const cmd of ["/help", "/new", "/effort", "/queue", "/update", "/copy", "/export", "/theme"]) {
       t.includes(names, cmd, "commande déclarée " + cmd);

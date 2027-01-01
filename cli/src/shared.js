@@ -744,6 +744,161 @@ const truncVis = (s, w) => {
   }
   return out + P.reset;
 };
+// ---------- Liens et chemins cliquables ----------
+const clickPathCache = new Map();
+const clickPathExists = (p) => {
+  const now = Date.now();
+  const hit = clickPathCache.get(p);
+  if (hit && now - hit.t < 4000) return hit.v;
+  let v = false;
+  try { v = !!p && fs.existsSync(p); } catch { v = false; }
+  if (clickPathCache.size > 600) clickPathCache.clear();
+  clickPathCache.set(p, { t: now, v });
+  return v;
+};
+// Retourne le chemin absolu d'un fichier/dossier existant, ou null.
+const resolveClickPath = (raw) => {
+  let s = String(raw == null ? "" : raw).trim();
+  if (s.startsWith("@")) s = s.slice(1);
+  if (!s) return null;
+  if (/^file:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      let p = decodeURIComponent(u.pathname || "");
+      if (u.hostname && process.platform === "win32") p = "\\\\" + u.hostname + p.replace(/\//g, "\\");
+      s = p;
+      if (process.platform === "win32" && /^\/[A-Za-z]:/.test(s)) s = s.slice(1);
+    } catch { return null; }
+  }
+  if (s === "~") s = os.homedir();
+  else if (/^~[\\/]/.test(s)) s = path.join(os.homedir(), s.slice(1));
+  if (process.platform === "win32" && /^\/[A-Za-z]:[\\/]/.test(s)) s = s.slice(1);
+  let abs;
+  try { abs = path.isAbsolute(s) ? path.normalize(s) : path.resolve(process.cwd(), s); } catch { return null; }
+  return clickPathExists(abs) ? abs : null;
+};
+const looksLikePath = (raw) => {
+  const s = String(raw || "");
+  if (!s || s.length > 300 || /^[\\/]+$/.test(s)) return false;
+  if (/[\\/]/.test(s)) return true;
+  if (/^~/.test(s)) return true;
+  if (/^[A-Za-z]:/.test(s)) return true;
+  if (/^\.[A-Za-z0-9_]/.test(s)) return true;
+  return /^[A-Za-z0-9_@-][\w.@+-]*\.[A-Za-z0-9]{1,10}$/.test(s);
+};
+// TLD courants acceptés pour les liens sans http(s):// (ex. www.exemple.fr, ia.vth-mc.fr/page).
+const CLICK_URL_TLDS = new Set("com org net fr io dev app ai gg tv me info co uk de be ch ca es it nl eu xyz site online cloud fun group tech pro link ly to sh mc shop store blog page website space live world today life vip gov edu us au br jp ru pl pt se no re pm yt gl mobi biz name fandom".split(" "));
+// Enlève la ponctuation finale et les fermetures non équilibrées d'un lien.
+const trimUrlTarget = (raw) => {
+  let s = String(raw || "");
+  let cut = true;
+  while (cut && s) {
+    cut = false;
+    const last = s[s.length - 1];
+    if (".,;:!?*_~".includes(last)) { s = s.slice(0, -1); cut = true; }
+    else if (last === ")" && s.split("(").length < s.split(")").length) { s = s.slice(0, -1); cut = true; }
+    else if (last === "]" && s.split("[").length < s.split("]").length) { s = s.slice(0, -1); cut = true; }
+    else if (last === "}" && s.split("{").length < s.split("}").length) { s = s.slice(0, -1); cut = true; }
+  }
+  return s;
+};
+// Essaie un chemin en retirant d'abord les marques de citation/emphase, puis la ponctuation
+// et les fermetures une par une : un dossier « (copie) » existant garde sa parenthèse.
+const resolvePathCandidate = (raw) => {
+  const src = String(raw || "");
+  let len = src.length;
+  const stripEmphasis = () => { while (len > 0 && /["'`*]/.test(src[len - 1])) len--; };
+  stripEmphasis();
+  for (let tries = 0; tries < 8 && len > 1; tries++) {
+    const cand = src.slice(0, len);
+    if (looksLikePath(cand)) {
+      const lm = /^(.+?):(\d+)(?::\d+)?$/.exec(cand);
+      const probe = lm ? lm[1] : cand;
+      const abs = resolveClickPath(probe);
+      if (abs) return { text: probe, target: abs };
+    }
+    if (!/[.,;:!?)\]}*_~]/.test(src[len - 1])) break;
+    len--;
+    stripEmphasis();
+  }
+  return null;
+};
+// Détecte les liens http(s)/file, les domaines sans http(s):// et les chemins existants
+// dans une ligne de texte visible. Renvoie [{ start, end, kind: "url"|"path", target }].
+function findClickTargets(text) {
+  const s = String(text || "");
+  const spans = [];
+  if (!s) return spans;
+  const overlap = (a, b) => spans.some((x) => !(b <= x.start || a >= x.end));
+  const add = (start, end, kind, target) => {
+    if (end <= start || start < 0 || end > s.length || overlap(start, end)) return;
+    spans.push({ start, end, kind, target });
+  };
+  // 1) Liens explicites http(s):// ou file:// ; la ponctuation finale est retirée.
+  const urlRe = /(?:https?:\/\/|file:\/\/)[^\s<>"'`]+/gi;
+  let m;
+  while ((m = urlRe.exec(s))) {
+    const raw = trimUrlTarget(m[0]);
+    if (raw.length <= 8) continue;
+    if (/^file:\/\//i.test(raw)) {
+      const abs = resolveClickPath(raw);
+      if (abs) add(m.index, m.index + raw.length, "path", abs);
+    } else {
+      add(m.index, m.index + raw.length, "url", raw);
+    }
+  }
+  // 1b) Liens sans http(s):// (www.exemple.fr, ia.vth-mc.fr/page).
+  const bareRe = /(?<![\w@/.-])(?:www\.)?[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,12}(?::\d+)?(?:\/[^\s<>"'`]*)?/g;
+  while ((m = bareRe.exec(s))) {
+    const raw = trimUrlTarget(m[0]);
+    if (raw.length < 4 || overlap(m.index, m.index + raw.length)) continue;
+    const host = raw.replace(/^[a-z]+:\/\//i, "").split("/")[0].replace(/:\d+$/, "");
+    const tld = host.slice(host.lastIndexOf(".") + 1).toLowerCase();
+    if (!CLICK_URL_TLDS.has(tld)) continue;
+    add(m.index, m.index + raw.length, "url", "https://" + raw);
+  }
+  // 2) Chemins entre guillemets, apostrophes ou accents graves (espaces permis).
+  const quotedRe = /"([^"\n]{1,300})"|'([^'\n]{1,300})'|`([^`\n]{1,300})`/g;
+  while ((m = quotedRe.exec(s))) {
+    const inner = m[1] || m[2] || m[3] || "";
+    const lead = inner.length - inner.replace(/^@/, "").length;
+    const cand = inner.slice(lead);
+    if (!looksLikePath(cand)) continue;
+    const hit = resolvePathCandidate(cand);
+    if (hit) add(m.index + 1 + lead, m.index + 1 + lead + hit.text.length, "path", hit.target);
+  }
+  // 3) Chemins « forts » (absolu, ~, lecteur Windows, UNC, relatif avec /) pouvant contenir des espaces.
+  const strongRe = /(^|[\s(\[{"'`@*_])((?:[A-Za-z]:[\\/]|\\\\[^\\\s]+\\|~[\\/]|\.{1,2}[\\/]|\/(?![\s\/])|[\w.-]+[\\/]))/g;
+  while ((m = strongRe.exec(s))) {
+    const start = m.index + m[1].length;
+    if (overlap(start, start + 1)) continue;
+    const maxEnd = Math.min(s.length, start + 300);
+    let best = null;
+    let end = start;
+    for (let words = 0; words < 12 && end < maxEnd; words++) {
+      let next = end;
+      while (next < maxEnd && !/\s/.test(s[next])) next++;
+      const rawCand = s.slice(start, next);
+      const hit = resolvePathCandidate(rawCand);
+      if (hit) best = { start, end: start + hit.text.length, target: hit.target };
+      if (next >= maxEnd) break;
+      if (best && /[.!?]$/.test(rawCand)) break;
+      end = next;
+      while (end < maxEnd && /\s/.test(s[end])) end++;
+    }
+    if (best) add(best.start, best.end, "path", best.target);
+  }
+  // 4) Jetons simples : chemins relatifs, noms de fichiers avec extension, chemin:ligne.
+  const tokRe = /\S+/g;
+  while ((m = tokRe.exec(s))) {
+    let tok = m[0], start = m.index;
+    while (/^[(\[{<"'`@*]/.test(tok)) { tok = tok.slice(1); start++; }
+    if (!tok || overlap(start, start + tok.length)) continue;
+    const hit = resolvePathCandidate(tok);
+    if (hit) add(start, start + hit.text.length, "path", hit.target);
+  }
+  return spans.sort((a, b) => a.start - b.start);
+}
 // Markdown inline minimal : gras, code, titres, citations.
 const mdInline = (s) => String(s || "")
   .replace(/`([^`\n]+)`/g, (_, c) => P.lemon + c + P.reset)
@@ -1218,6 +1373,31 @@ function wrapText(text, width) {
       line = line.slice(cut).replace(/^ +/, "");
     }
     out.push(line);
+  }
+  return out;
+}
+// Comme wrapText, mais garde l'offset de départ de chaque ligne dans le texte (tabulations -> 4 espaces).
+function wrapLines(text, width) {
+  const src = String(text == null ? "" : text).replace(/\t/g, "    ");
+  const w = Math.max(1, width);
+  const out = [];
+  let pos = 0;
+  for (;;) {
+    const nl = src.indexOf("\n", pos);
+    const end = nl < 0 ? src.length : nl;
+    let start = pos;
+    if (start === end) out.push({ text: "", start });
+    while (end - start > w) {
+      const rel = src.slice(start, end).lastIndexOf(" ", w);
+      const cut = rel > 0 ? rel : w;
+      out.push({ text: src.slice(start, start + cut), start });
+      start += cut;
+      while (start < end && src[start] === " ") start++;
+      if (start === end) out.push({ text: "", start });
+    }
+    if (start < end) out.push({ text: src.slice(start, end), start });
+    if (nl < 0) break;
+    pos = nl + 1;
   }
   return out;
 }

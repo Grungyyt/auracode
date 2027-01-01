@@ -1,6 +1,40 @@
 // cli/src/ui.js — affichage terminal : Screen, splash, modales, canvas.
 // Bundlé : symboles partagés fournis par shared.js (même portée finale).
 
+// Souligne des plages (offsets en caractères visibles) dans une ligne déjà colorée.
+function underlineSpans(ansi, spans) {
+  const ranges = [];
+  for (const sp of (spans || []).slice().sort((a, b) => a.start - b.start)) {
+    if (!sp || sp.end <= sp.start) continue;
+    const last = ranges[ranges.length - 1];
+    if (last && sp.start <= last.end) last.end = Math.max(last.end, sp.end);
+    else ranges.push({ start: sp.start, end: sp.end });
+  }
+  const src = String(ansi || "");
+  if (!ranges.length) return src;
+  let out = "", col = 0, ri = 0, active = false, i = 0;
+  while (i < src.length) {
+    if (src[i] === "\x1b" && src[i + 1] === "[") {
+      const m = /^\x1b\[[0-9;]*m/.exec(src.slice(i));
+      if (m) {
+        out += m[0];
+        i += m[0].length;
+        if (active) {
+          const params = m[0].slice(2, -1).split(";");
+          if (params.includes("0") || params.includes("24")) out += "\x1b[4m";
+        }
+        continue;
+      }
+    }
+    while (active && ri < ranges.length && col >= ranges[ri].end) { out += "\x1b[24m"; active = false; ri++; }
+    if (!active && ri < ranges.length && col >= ranges[ri].start && col < ranges[ri].end) { out += "\x1b[4m"; active = true; }
+    out += src[i];
+    col++; i++;
+  }
+  if (active) out += "\x1b[24m";
+  return out;
+}
+
 function adLine(W) {
   const txt = "✨ Propulsé par AutoAI, un produit de VTH AI — Aura à ton service !";
   const pad = " ".repeat(Math.max(0, Math.floor((W - txt.length) / 2)));
@@ -577,6 +611,7 @@ class Screen {
     this.lastMaxScroll = 0;
     this.lastViewH = 10;
     this._mouseBuf = null;
+    this._clickTargets = [];
     this.thinkSec = null;
     this.quotaText = "";
     this.quotaPct = 0;
@@ -720,6 +755,7 @@ class Screen {
       "Ctrl+P palette • F1 aide • F2 API • F3 session",
       "Molette / PgUp PgDn : remonter le chat • Échap annuler",
       "Pendant une réponse : Entrée ajoute à la file d'attente",
+      "Clic sur un lien ou un chemin : ouvrir",
       "Shift + souris : sélectionner/copier le texte",
       "Ctrl+C quitter • @fichier joindre • /help commandes",
     ];
@@ -959,6 +995,24 @@ class Screen {
     this.render();
   }
 
+  openClickTarget(t) {
+    if (!t) return;
+    const fail = (e) => { try { this.sys("Ouvrir impossible : " + (e && e.message ? e.message : String(e))); } catch { /* ignore */ } };
+    try {
+      const p = t.kind === "url" ? openUrl(t.target) : openPath(t.target);
+      if (p && typeof p.catch === "function") p.catch(fail);
+    } catch (e) { fail(e); }
+  }
+
+  handleClick(col, row) {
+    if (this.modal) return;
+    const li = row - 2; // ligne 1 = en-tête, lignes 2.. = zone de chat
+    const c = col - 1;
+    if (li < 0 || li >= (this.lastViewH || 0) || c < 0) return;
+    const hit = (this._clickTargets || []).find((t) => t.line === li && c >= t.start && c < t.end);
+    if (hit) this.openClickTarget(hit);
+  }
+
   thinking(sec) {
     this.thinkSec = sec;
     this.render();
@@ -1023,7 +1077,7 @@ class Screen {
     const boxW = Math.min(64, Math.max(12, chatW - 8));
     const innerW = Math.max(8, boxW - 4);
     const lines = [];
-    const push = (vis, out) => lines.push({ vis, out: out === undefined ? vis : out });
+    const push = (vis, out, targets) => lines.push({ vis, out: out === undefined ? vis : out, targets: targets && targets.length ? targets : null });
     for (const m of this.messages) {
       if (m.role === "art") {
         for (const wl of String(m.text || "").split("\n")) {
@@ -1037,11 +1091,19 @@ class Screen {
       }
       if (m.role === "system") {
         // Bloc centré d'un seul tenant : les lignes coupées restent alignées entre elles.
-        const sw = wrapText("· " + m.text, Math.max(8, chatW - 8));
-        const swMax = Math.max(...sw.map((l) => l.length), 0);
+        const sysSrc = "· " + String(m.text == null ? "" : m.text);
+        const found = findClickTargets(sysSrc.replace(/\t/g, "    "));
+        const swl = wrapLines(sysSrc, Math.max(8, chatW - 8));
+        const swMax = Math.max(...swl.map((l) => l.text.length), 0);
         const spad = " ".repeat(Math.max(0, Math.floor((chatW - swMax) / 2)));
-        for (const wl of sw) {
-          push(spad + wl, P.dim + spad + wl + P.reset);
+        for (const wl of swl) {
+          const ts = [];
+          const lineEnd = wl.start + wl.text.length;
+          for (const t of found) {
+            const a = Math.max(t.start, wl.start), b = Math.min(t.end, lineEnd);
+            if (b > a) ts.push({ start: a - wl.start + spad.length, end: b - wl.start + spad.length, kind: t.kind, target: t.target });
+          }
+          push(spad + wl.text, P.dim + spad + wl.text + P.reset, ts);
         }
         push("", "");
         continue;
@@ -1057,7 +1119,8 @@ class Screen {
         const maxCols = Math.max(8, chatW - 6);
         for (const ol of outs) {
           const t = ol.slice(0, maxCols);
-          push("  " + t, P.dim + "  ⎿ " + P.reset + P.dim + t + P.reset);
+          const ts = findClickTargets(t).map((x) => ({ ...x, start: x.start + 4, end: x.end + 4 }));
+          push("  " + t, P.dim + "  ⎿ " + P.reset + P.dim + t + P.reset, ts);
         }
         const rest = outAll.length - outs.length;
         if (rest > 0) push("", P.dim + `  ⎿ … +${rest} lignes` + P.reset);
@@ -1082,13 +1145,24 @@ class Screen {
       }
       if (!segParts.length) segParts.push({ t: "text", s: m.text });
       const wrapped = [];
+      const cutTargets = (targets, wl) => {
+        const outT = [];
+        const lineEnd = wl.start + wl.text.length;
+        for (const t of targets) {
+          const a = Math.max(t.start, wl.start), b = Math.min(t.end, lineEnd);
+          if (b > a) outT.push({ start: a - wl.start, end: b - wl.start, kind: t.kind, target: t.target });
+        }
+        return outT;
+      };
       for (const sg of segParts) {
+        const src = String(sg.s == null ? "" : sg.s).replace(/\t/g, "    ");
+        const targets = findClickTargets(src);
         if (sg.t === "code") {
           wrapped.push({ fence: true, lang: sg.lang, label: true });
-          for (const wl of wrapText(sg.s, innerW)) wrapped.push({ fence: true, lang: sg.lang, line: wl });
+          for (const wl of wrapLines(sg.s, innerW)) wrapped.push({ fence: true, lang: sg.lang, line: wl.text, targets: cutTargets(targets, wl) });
           wrapped.push({ fence: true, lang: sg.lang, end: true });
         } else {
-          for (const wl of wrapText(sg.s, innerW)) wrapped.push({ fence: false, line: wl });
+          for (const wl of wrapLines(sg.s, innerW)) wrapped.push({ fence: false, line: wl.text, targets: cutTargets(targets, wl) });
         }
       }
       if (!wrapped.length) wrapped.push({ fence: false, line: "" });
@@ -1100,6 +1174,7 @@ class Screen {
       const headPlain = `${mine ? "Toi" : "Aura"} • ${m.time || ""}`;
       const headOut = nameColor + P.bold + (mine ? "Toi" : "Aura") + P.reset + P.dim + ` • ${m.time || ""}` + P.reset;
       const rowsV = [headPlain, top];
+      const rowsT = [[], []];
       const fmt = (wl) => (m.role === "assistant" ? mdInline(wl) : wl);
       const rowsO = [headOut, border + top + P.reset];
       for (const w of wrapped) {
@@ -1107,36 +1182,59 @@ class Screen {
           const lbl = ("◈ " + (w.lang || "code")).slice(0, bw);
           rowsV.push(`│ ${padEnd(lbl)} │`);
           rowsO.push(border + "│ " + P.reset + P.bold + P.lavender + padEnd(lbl) + P.reset + border + " │" + P.reset);
+          rowsT.push([]);
         } else if (w.end) {
           rowsV.push(bot);
           rowsO.push(border + bot + P.reset);
+          rowsT.push([]);
         } else if (w.fence) {
           rowsV.push(`│ ${padEnd(w.line)} │`);
           rowsO.push(border + "│ " + P.reset + P.lemon + padEnd(w.line) + P.reset + border + " │" + P.reset);
+          rowsT.push((w.targets || []).map((t) => ({ ...t, start: t.start + 2, end: t.end + 2 })));
         } else {
           const wl = w.line;
+          const padded = padEnd(wl);
+          const shown = fmt(padded);
           rowsV.push(`│ ${padEnd(wl)} │`);
-          rowsO.push(border + "│ " + P.reset + fmt(padEnd(wl)) + border + " │" + P.reset);
+          rowsO.push(border + "│ " + P.reset + shown + border + " │" + P.reset);
+          // mdInline retire les marqueurs Markdown : on retrouve chaque morceau cliquable dans le texte affiché.
+          const dispPlain = stripAnsi(shown);
+          const mapped = [];
+          let cursor = 0;
+          for (const t of (w.targets || [])) {
+            const piece = wl.slice(t.start, t.end);
+            if (!piece) continue;
+            const idx = dispPlain.indexOf(piece, cursor);
+            if (idx < 0) continue;
+            mapped.push({ start: idx + 2, end: idx + piece.length + 2, kind: t.kind, target: t.target });
+            cursor = idx + piece.length;
+          }
+          rowsT.push(mapped);
         }
       }
       // Un bloc de code en fin de bulle ferme déjà le cadre (w.end) : pas de double bordure.
       if (!(wrapped.length && wrapped[wrapped.length - 1].end)) {
         rowsV.push(bot);
         rowsO.push(border + bot + P.reset);
+        rowsT.push([]);
       }
       rowsV.push("");
       rowsO.push("");
+      rowsT.push([]);
       if (m.meta && !mine) {
         const meta = `${m.time || ""} · ${(m.meta.ms || 0).toFixed(1)}s · ~${m.meta.tok || 0} tok`;
         rowsV.push("  " + meta, "");
         rowsO.push("  " + P.dim + meta + P.reset, "");
+        rowsT.push([], []);
       } else {
         rowsV.push("");
         rowsO.push("");
+        rowsT.push([]);
       }
       rowsV.forEach((v, i) => {
         const left = mine ? " ".repeat(Math.max(0, chatW - v.length - 1)) : " ";
-        push(left + v, left + rowsO[i]);
+        const ts = (rowsT[i] || []).map((t) => ({ ...t, start: t.start + left.length, end: t.end + left.length }));
+        push(left + v, left + rowsO[i], ts);
       });
     }
     const total = lines.length;
@@ -1271,18 +1369,27 @@ class Screen {
     const msgW = chatW;
     const showBar = !sb && !this.modal && maxScroll > 0;
     const thumbAt = showBar ? Math.round((this.viewTop / Math.max(1, maxScroll)) * (viewH - 1)) : -1;
+    this._clickTargets = [];
     visible.forEach((l, i) => {
-      let row = l ? l.out : "";
+      const limitW = sb ? msgW : showBar ? W - 1 : W;
+      const chatRow = truncVis(l ? l.out : "", limitW);
+      let spans = null;
+      if (!this.modal && l) {
+        const clip = (t) => ({ ...t, end: Math.min(t.end, limitW) });
+        const usable = (t) => t.start < limitW && t.end > t.start;
+        spans = (l.targets && l.targets.length ? l.targets.map(clip) : findClickTargets(stripAnsi(chatRow)).map(clip)).filter(usable);
+      }
+      let row = chatRow;
+      if (spans && spans.length) {
+        for (const sp of spans) this._clickTargets.push({ line: i, start: sp.start, end: sp.end, kind: sp.kind, target: sp.target });
+        row = underlineSpans(chatRow, spans);
+      }
       if (sb) {
-        const cut = truncVis(row, msgW);
-        const vlen = Math.min(stripAnsi(row).length, msgW);
-        row = cut + " ".repeat(Math.max(0, msgW - vlen)) + P.dim + "▏" + P.reset + (sb.rows[i] || "");
+        const vlen = Math.min(stripAnsi(chatRow).length, msgW);
+        row = row + " ".repeat(Math.max(0, msgW - vlen)) + P.dim + "▏" + P.reset + (sb.rows[i] || "");
       } else if (showBar) {
-        const cut = truncVis(row, W - 1);
-        const vlen = Math.min(stripAnsi(row).length, W - 1);
-        row = cut + " ".repeat(Math.max(0, W - 1 - vlen)) + (i === thumbAt ? P.lavender + "█" + P.reset : P.dim + "│" + P.reset);
-      } else {
-        row = truncVis(row, W);
+        const vlen = Math.min(stripAnsi(chatRow).length, W - 1);
+        row = row + " ".repeat(Math.max(0, W - 1 - vlen)) + (i === thumbAt ? P.lavender + "█" + P.reset : P.dim + "│" + P.reset);
       }
       out += nl(row);
     });
@@ -1523,12 +1630,14 @@ class Screen {
     if (this._mouseBuf !== null) {
       if (str && /^[0-9;Mm]$/.test(str)) {
         this._mouseBuf += str;
-        const mm = /^(\d+);\d+;\d+[Mm]$/.exec(this._mouseBuf);
+        const mm = /^(\d+);(\d+);(\d+)([Mm])$/.exec(this._mouseBuf);
         if (mm) {
-          const btn = parseInt(mm[1], 10) & ~28;
+          const rawBtn = parseInt(mm[1], 10);
+          const btn = rawBtn & ~28;
           this._mouseBuf = null;
           if (btn === 64) this.scrollBy(3);
           else if (btn === 65) this.scrollBy(-3);
+          else if (rawBtn === 0 && mm[4] === "M") this.handleClick(parseInt(mm[2], 10), parseInt(mm[3], 10));
           return;
         }
         if (this._mouseBuf.length > 24) this._mouseBuf = null;
