@@ -1012,8 +1012,13 @@ group("interface terminal (Screen)", () => {
     const hitPar = findClickTargets(tpar).find((x) => x.target === simple);
     t.ok(hitPar, "parenthèse de phrase retirée");
     t.eq(tpar.slice(hitPar.start, hitPar.end), simple, "parenthèse finale hors du clic");
-    const tf = findClickTargets("file://" + simple + " et file://" + encodeURI(parenFile));
-    t.eq(tf.filter((x) => x.kind === "path").length, 2, "liens file:// de fichiers existants");
+    const fileUrl = (p) => require("url").pathToFileURL(p).href;
+    const tf1 = findClickTargets(fileUrl(simple));
+    t.eq(tf1.length, 1, "lien file:// d'un fichier existant");
+    t.eq(tf1[0] && tf1[0].kind, "path", "lien file:// classé chemin");
+    const tf2 = findClickTargets(fileUrl(parenFile));
+    t.eq(tf2.length, 1, "lien file:// avec espaces et parenthèses");
+    t.eq(tf2[0] && tf2[0].target, parenFile, "cible du lien file://");
     const oldCwd = process.cwd();
     try {
       const work = t.tmpDir("work");
