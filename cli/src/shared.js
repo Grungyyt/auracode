@@ -745,7 +745,7 @@ const mdInline = (s) => String(s || "")
   .replace(/^> (.*)$/, (_, q) => P.dim + "▏ " + q + P.reset);
 // Découpe exacte (offsets conservés) pour le curseur multiligne.
 const wrapRows = (text, width) => {
-  const w = Math.max(5, width);
+  const w = Math.max(1, width);
   if (!text) return [{ text: "", start: 0 }];
   const rows = [];
   let i = 0;
@@ -1091,7 +1091,7 @@ const timeStr = () => {
 
 function wrapText(text, width) {
   const out = [];
-  for (const para of String(text).split("\n")) {
+  for (const para of String(text).replace(/\t/g, "    ").split("\n")) {
     if (para === "") { out.push(""); continue; }
     let line = para;
     while (line.length > width) {

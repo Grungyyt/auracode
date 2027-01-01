@@ -85,19 +85,29 @@ function purgeStoredSecrets() {
 async function checkUpdate() {
   // Retourne la version distante SEULEMENT si strictement plus récente (semver),
   // null si à jour ou en avance (dev), undefined si vérification impossible.
-  try {
+  // Deux sources en parallèle : la release GitHub (pas de cache CDN) et le
+  // package.json de main (cache 5 min → cache-buster + Cache-Control: no-cache).
+  const valid = (v) => typeof v === "string" && /^\d+(\.\d+)+$/.test(v.trim());
+  const get = async (url, headers) => {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 4000);
-    const r = await fetch("https://raw.githubusercontent.com/Grungyyt/auracode/main/cli/package.json", {
-      signal: ctrl.signal,
-      headers: { "User-Agent": "auracode" },
-    });
-    clearTimeout(t);
-    if (!r.ok) return undefined;
-    const latest = (await r.json()).version;
-    if (latest && cmpVer(latest, PKG.version) > 0) {
-      return latest;
-    }
+    try { return await fetch(url, { signal: ctrl.signal, headers }); }
+    finally { clearTimeout(t); }
+  };
+  const parse = async (p, pick) => { try { return pick(await p); } catch { return ""; } };
+  try {
+    const fromRelease = parse(get("https://api.github.com/Grungyyt/auracode/releases/latest", {
+      "User-Agent": "auracode", "Accept": "application/vnd.github+json", "Cache-Control": "no-cache",
+    }), async (r) => (r.ok ? String((await r.json()).tag_name || "").replace(/^v/i, "").trim() : ""));
+    const fromRaw = parse(get("https://raw.githubusercontent.com/Grungyyt/auracode/main/cli/package.json?t=" + Date.now(), {
+      "User-Agent": "auracode", "Cache-Control": "no-cache",
+    }), async (r) => (r.ok ? String((await r.json()).version || "").trim() : ""));
+    const [a, b] = await Promise.all([fromRelease, fromRaw]);
+    // La release GitHub fait foi (pas de cache CDN) ; raw ne sert que de secours
+    // (API GitHub en échec) pour ne pas annoncer une version sans .exe disponible.
+    const latest = valid(a) ? a : (valid(b) ? b : "");
+    if (!latest) return undefined;
+    if (cmpVer(latest, PKG.version) > 0) return latest;
     return null;
   } catch { return undefined; }
 }
@@ -113,7 +123,7 @@ async function selfUpdate(quiet = false) {
     let rel;
     try {
       const r = await fetch("https://api.github.com/Grungyyt/auracode/releases/latest", {
-        headers: { "User-Agent": "auracode" },
+        headers: { "User-Agent": "auracode", "Cache-Control": "no-cache" },
       });
       if (!r.ok) throw new Error("HTTP " + r.status);
       rel = await r.json();
@@ -156,13 +166,18 @@ async function selfUpdate(quiet = false) {
   say("Mise à jour depuis GitHub...");
   try {
     const base = "https://raw.githubusercontent.com/Grungyyt/auracode/main";
-    const head = { "User-Agent": "auracode" };
-    const rp = await (await fetch(base + "/cli/package.json", { headers: head })).json();
+    const head = { "User-Agent": "auracode", "Cache-Control": "no-cache" };
+    const sep = (u) => u + (u.includes("?") ? "&" : "?") + "t=" + Date.now();
+    const rpRes = await fetch(sep(base + "/cli/package.json"), { headers: head });
+    if (!rpRes.ok) throw new Error("HTTP " + rpRes.status);
+    const rp = await rpRes.json();
     if (!rp.version || cmpVer(rp.version, PKG.version) <= 0) {
       say("Déjà à jour (" + PKG.version + ").");
       return done();
     }
-    const js = await (await fetch(base + "/cli/bin/auracode.js", { headers: head })).text();
+    const jsRes = await fetch(sep(base + "/cli/bin/auracode.js"), { headers: head });
+    if (!jsRes.ok) throw new Error("HTTP " + jsRes.status);
+    const js = await jsRes.text();
     if (!js.includes("AuraCode")) throw new Error("Téléchargement invalide.");
     const dir = path.dirname(__filename);
     const rootDir = path.join(dir, "..");

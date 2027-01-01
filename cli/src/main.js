@@ -30,6 +30,16 @@ async function runTUI(state, updateAvailable) {
   } catch { /* ignore */ }
   screen.onQuickSwitch = () => screen.onLine("/conv");
   screen.saveRules = saveRules;
+  // Commandes traitées tout de suite même quand Aura travaille (le reste va dans la file).
+  screen.onBusyCommand = (line) => {
+    if (/^\/queue\s+(clear|vider|vide|reset)\s*$/i.test(line)) {
+      const n = screen.queue.length;
+      screen.queue = [];
+      screen.sys(n ? `File d'attente vidée (${n}).` : "File d'attente déjà vide.");
+      return true;
+    }
+    return false;
+  };
 
   screen.onLine = async (line) => {
     if (screen.pendingWrite && line !== "/end") {
@@ -64,6 +74,25 @@ async function runTUI(state, updateAvailable) {
           COMMANDS.forEach((c) => screen.sys(`  ${c.name} — ${c.desc}`));
           return;
         case "clear": screen.messages = []; screen.render(); return;
+        case "queue": {
+          const ql = screen.queue || [];
+          if (!arg) {
+            if (!ql.length) { screen.sys("File d'attente vide. Tape un message pendant qu'Aura travaille pour l'ajouter."); return; }
+            screen.sys(`File d'attente (${ql.length}) :`);
+            ql.forEach((m, i) => screen.sys(`  ${i + 1}. ${String(m).replace(/\s+/g, " ").slice(0, 200)}`));
+            screen.sys("Pour la vider : /queue clear");
+            return;
+          }
+          if (/^(clear|vider|vide|reset)$/i.test(arg)) {
+            const n = ql.length;
+            screen.queue = [];
+            screen.sys(n ? `File d'attente vidée (${n}).` : "File d'attente déjà vide.");
+            screen.render();
+            return;
+          }
+          screen.sys("Usage : /queue [clear]");
+          return;
+        }
         case "new":
           try {
             const id = await newSession(state.key, state.model);
@@ -421,27 +450,16 @@ async function runTUI(state, updateAvailable) {
           return;
         }
         case "update": {
-          screen.sys("Recherche de mise à jour...");
           screen.busy = true; screen.render();
-          let v;
-          try { v = await checkUpdate(); }
-          catch { v = undefined; }
+          let msg = "";
+          try { msg = await selfUpdate(true); }
+          catch (e) { msg = "Échec : " + e.message; }
           screen.busy = false;
-          if (v === undefined) {
-            screen.sys("Vérification impossible (réseau ?). Réessaie /update.");
-            screen.render();
-            return;
-          }
-          if (!v) {
-            screen.sys("Déjà à jour (" + PKG.version + ").");
-            screen.render();
-            return;
-          }
-          screen.updateAvailable = v;
-          screen.sys("Mise à jour vers " + v + " (tu as " + PKG.version + ")...");
-          screen.render();
-          const msg = await selfUpdate(true);
-          String(msg).split("\n").forEach((l) => { if (l.trim()) screen.sys(l); });
+          const lines = String(msg).split("\n").filter((l) => l.trim());
+          if (!lines.length) lines.push("Vérification impossible (réseau ?). Réessaie /update.");
+          if (lines.some((l) => /Déjà à jour/i.test(l))) screen.updateAvailable = null;
+          if (lines.some((l) => /Mis à jour vers/i.test(l))) screen.updateAvailable = null;
+          lines.forEach((l) => screen.sys(l));
           screen.render();
           return;
         }
@@ -1998,6 +2016,37 @@ async function runTUI(state, updateAvailable) {
     screen.render();
   };
 
+  // File d'attente : envoie les messages saisis pendant qu'Aura travaille, dans l'ordre.
+  let pumping = false;
+  let pumpTimer = null;
+  const pumpQueue = async () => {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (screen.queue.length && !screen.busy && !screen.modal && !screen.confirmState && !screen.stopped) {
+        const next = screen.queue.shift();
+        screen.render();
+        await screen.onLine(next);
+      }
+    } finally { pumping = false; }
+  };
+  screen.pumpQueue = pumpQueue;
+  // Tout retour de onLine (chat, commande slash, erreur, abandon) relance le pompage.
+  const handleLine = screen.onLine;
+  screen.onLine = async (line) => {
+    try {
+      await handleLine(line);
+    } catch (e) {
+      screen.busy = false;
+      screen.sys("Erreur : " + (e && e.message ? e.message : e));
+    } finally {
+      if (!pumping && screen.queue.length && !screen.busy && !screen.modal && !screen.confirmState && !screen.stopped) {
+        if (pumpTimer) clearTimeout(pumpTimer);
+        pumpTimer = setTimeout(() => { pumpTimer = null; pumpQueue(); }, 0);
+      }
+    }
+  };
+
   screen.start();
   // Re-vérification auto toutes les 30 min pendant la session.
   const updTimer = setInterval(async () => {
@@ -2013,6 +2062,7 @@ async function runTUI(state, updateAvailable) {
   await screen.refreshQuota();
   screen.busy = false;
   screen.render();
+  pumpQueue();
   await screen.loop();
   clearInterval(updTimer);
 }
@@ -2023,7 +2073,7 @@ async function main() {
   let args = process.argv.slice(2);
   if (args.includes("--version") || args.includes("-v")) { console.log(`${PKG.version} (build ${buildId()})`); return; }
   if (args.includes("--help") || args.includes("-h")) {
-    console.log(`AuraCode v${PKG.version} — propulsé par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR})\n\nUsage:\n  auracode              Démarre l'assistant (intro + chat)\n  auracode setup          Écran d'installation pastel (effort)\n  auracode login          Vérifie AutoAI (sans connexion VTH)\n  auracode logout         Indique comment changer de clé AutoAI\n  auracode new            Nouvelle conversation\n  auracode update         Met à jour le .exe (Windows)\n  auracode uninstall      Désinstalle (confirmation, données effacées)\n  auracode --effort X     Effort (low, middle, high, xhigh)\n  auracode "question"       Réponse unique sans ouvrir l'interface\n  auracode -p "question" [--output-format=json]  Réponse directe scriptable (pipe/CI)\n  Plein écran : F2 = API actuelle • /new /effort /lang /sessions /conv /resume /retry /bash /read /run /write /mkdir /touch /init /rewind /cost /skill /auto /permissions /reach /doctor /stats /quota /image /copy /export /theme /update /clear /help (/tape /help pour tout voir, !cmd = shell direct, Ctrl+O = switch conv)\n`);
+    console.log(`AuraCode v${PKG.version} — propulsé par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR})\n\nUsage:\n  auracode              Démarre l'assistant (intro + chat)\n  auracode setup          Écran d'installation pastel (effort)\n  auracode login          Vérifie AutoAI (sans connexion VTH)\n  auracode logout         Indique comment changer de clé AutoAI\n  auracode new            Nouvelle conversation\n  auracode update         Met à jour le .exe (Windows)\n  auracode uninstall      Désinstalle (confirmation, données effacées)\n  auracode --effort X     Effort (low, middle, high, xhigh)\n  auracode "question"       Réponse unique sans ouvrir l'interface\n  auracode -p "question" [--output-format=json]  Réponse directe scriptable (pipe/CI)\n  Plein écran : F2 = API actuelle • /new /effort /lang /sessions /conv /resume /retry /bash /read /run /write /mkdir /touch /init /rewind /cost /skill /auto /permissions /reach /doctor /stats /quota /image /copy /export /theme /update /queue /clear /help (/tape /help pour tout voir, !cmd = shell direct, Ctrl+O = switch conv)\n`);
     return;
   }
   purgeStoredSecrets();

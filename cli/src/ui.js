@@ -282,6 +282,7 @@ const COMMANDS = [
   { name: "/account", desc: "Panneau de session (F3)" },
   { name: "/retry", desc: "Relancer la dernière réponse" },
   { name: "/compact", desc: "Garder les N derniers blocs (/compact 20)" },
+  { name: "/queue", desc: "File d'attente : /queue [clear]" },
   { name: "/stats", desc: "Stats de la session" },
   { name: "/doctor", desc: "Diagnostic connexion" },
   { name: "/quota", desc: "Afficher ton quota global" },
@@ -405,6 +406,12 @@ class Screen {
     this.completion = null;
     this.confirmState = null;
     this.busy = false;
+    this.stopped = false;
+    this.queue = [];
+    this.viewTop = 0;
+    this.lastMaxScroll = 0;
+    this.lastViewH = 10;
+    this._mouseBuf = null;
     this.thinkSec = null;
     this.quotaText = "";
     this.quotaPct = 0;
@@ -449,19 +456,24 @@ class Screen {
     process.stdin.on("keypress", this.boundKey);
     this.boundResize = () => this.render();
     process.stdout.on("resize", this.boundResize);
-    process.stdout.write("\x1b[?1049h");
+    this.boundExit = () => { try { process.stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"); } catch { /* ignore */ } };
+    process.on("exit", this.boundExit);
+    // Écran alterné + molette souris (SGR) + effacement complet.
+    process.stdout.write("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H");
     this.render();
   }
 
   stop() {
     try {
+      this.stopped = true;
       if (this.typeTimer) { clearInterval(this.typeTimer); this.typeTimer = null; }
       if (this.timer) { try { clearInterval(this.timer.iv); } catch { /* ignore */ } this.timer = null; }
       try { (this.watchers || []).forEach((w) => { try { w.watcher.close(); } catch { /* ignore */ } }); } catch { /* ignore */ }
       try { if (this.serve) this.serve.close(); } catch { /* ignore */ }
-      process.stdout.write("\x1b[?25h");
+      process.stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?25h");
       if (this.boundKey) process.stdin.removeListener("keypress", this.boundKey);
       if (this.boundResize) process.stdout.removeListener("resize", this.boundResize);
+      if (this.boundExit) process.removeListener("exit", this.boundExit);
       if (process.stdin.isTTY) process.stdin.setRawMode(false);
       process.stdout.write("\x1b[?1049l");
       process.stdin.pause();
@@ -539,8 +551,10 @@ class Screen {
     const rows = [
       "↑↓ historique • Tab compléter • Ctrl+J saut de ligne",
       "Ctrl+P palette • F1 aide • F2 API • F3 session",
-      "PgUp/PgDn défiler • Échap annuler • Ctrl+C quitter",
-      "@fichier joindre un fichier • /help commandes",
+      "Molette / PgUp PgDn : remonter le chat • Échap annuler",
+      "Pendant une réponse : Entrée ajoute à la file d'attente",
+      "Shift + souris : sélectionner/copier le texte",
+      "Ctrl+C quitter • @fichier joindre • /help commandes",
     ];
     this.openModal("Aide — raccourcis", rows.map((r) => ({ label: r, value: "__close" })), () => this.render());
   }
@@ -664,7 +678,7 @@ class Screen {
     return { sbW, rows: tinted.slice(0, h) };
   }
 
-  inputRows(fieldW) {
+  inputRows(fieldW, maxRows = 5) {
     const paras = this.input.split("\n");
     const rows = [];
     let base = 0, crow = 0, ccol = 0;
@@ -678,9 +692,19 @@ class Screen {
       base += p.length + 1;
     });
     if (!rows.length) rows.push({ text: "", gi: 0 });
-    const maxR = 5;
+    const maxR = Math.max(1, maxRows || 5);
     const start = rows.length <= maxR ? 0 : Math.max(0, Math.min(rows.length - maxR, crow - 2));
     return { rows, crow, ccol, start, shown: rows.slice(start, start + maxR) };
+  }
+
+  scrollBy(delta) {
+    const m = this.lastMaxScroll || 0;
+    if (m <= 0 || this.modal) { return; }
+    if (this.stuck) { this.stuck = false; this.viewTop = m; }
+    this.viewTop = Math.max(0, Math.min(m, this.viewTop - delta));
+    this.scroll = m - this.viewTop;
+    if (this.scroll <= 0) { this.stuck = true; this.scroll = 0; this.viewTop = m; }
+    this.render();
   }
 
   thinking(sec) {
@@ -717,32 +741,54 @@ class Screen {
     this.W = process.stdout.columns || 80;
     this.H = process.stdout.rows || 24;
     const W = this.W, H = this.H;
-    const compItems = this.completion ? this.completion.items.slice(0, 6) : [];
+    const nl = (s) => s + (stripAnsi(s).length < W ? "\x1b[K" : "") + "\n";
+    const compItems = this.completion ? this.completion.items.slice(0, Math.max(0, Math.min(6, H - 8))) : [];
     const compH = compItems.length;
-    const fieldW = Math.max(10, W - 6);
-    const inR = this.confirmState ? null : this.inputRows(fieldW);
+    const fieldW = Math.max(1, W - 6);
+    const q = this.queue || [];
+    let qShown = Math.min(q.length, 3);
+    let qOverflowRow = q.length > qShown;
+    let queueH = q.length ? 1 + qShown + (qOverflowRow ? 1 : 0) : 0;
+    // Terminal bas : la file ne doit pas écraser le chat ni la boîte de saisie.
+    const maxQueueH = Math.max(0, H - 6 - compH);
+    if (queueH > maxQueueH) {
+      qOverflowRow = false;
+      if (maxQueueH <= 0) { qShown = 0; queueH = 0; }
+      else if (maxQueueH === 1) { qShown = 0; queueH = 1; }
+      else { qShown = Math.min(qShown, maxQueueH - 1); queueH = 1 + qShown; }
+    }
+    const qOverflow = q.length - qShown;
+    // Laisse toujours au moins une ligne de chat, même sur un terminal bas.
+    const maxInputRows = Math.max(1, Math.min(5, H - 9 - compH - queueH));
+    const inR = this.confirmState ? null : this.inputRows(fieldW, maxInputRows);
     const boxH = inR ? inR.shown.length + 2 : 1;
-    const viewH = Math.max(3, H - 1 - boxH - 1 - compH);
+    const viewH = Math.max(1, H - 1 - boxH - 1 - compH - queueH);
+    this.lastViewH = viewH;
+    const sb = !this.modal ? (this.apiPanel ? this.apiRows(viewH) : this.sidebar ? this.sidebarRows(viewH) : this.account ? this.accountRows(viewH) : null) : null;
+    const chatW = sb ? W - sb.sbW - 1 : W;
 
-    const boxW = Math.min(64, Math.max(26, W - 8));
-    const innerW = boxW - 4;
+    const boxW = Math.min(64, Math.max(12, chatW - 8));
+    const innerW = Math.max(8, boxW - 4);
     const lines = [];
     const push = (vis, out) => lines.push({ vis, out: out === undefined ? vis : out });
     for (const m of this.messages) {
       if (m.role === "art") {
         for (const wl of String(m.text || "").split("\n")) {
-          const t = truncVis(wl, W - 2);
+          const t = truncVis(wl, Math.max(4, chatW - 2));
           const plain = stripAnsi(t);
-          const pad = " ".repeat(Math.max(0, Math.floor((W - plain.length) / 2)));
+          const pad = " ".repeat(Math.max(0, Math.floor((chatW - plain.length) / 2)));
           push(pad + plain, pad + gradText(plain));
         }
         push("", "");
         continue;
       }
       if (m.role === "system") {
-        for (const wl of wrapText("· " + m.text, Math.max(20, W - 8))) {
-          const pad = " ".repeat(Math.max(0, Math.floor((W - wl.length) / 2)));
-          push(pad + wl, P.dim + pad + wl + P.reset);
+        // Bloc centré d'un seul tenant : les lignes coupées restent alignées entre elles.
+        const sw = wrapText("· " + m.text, Math.max(8, chatW - 8));
+        const swMax = Math.max(...sw.map((l) => l.length), 0);
+        const spad = " ".repeat(Math.max(0, Math.floor((chatW - swMax) / 2)));
+        for (const wl of sw) {
+          push(spad + wl, P.dim + spad + wl + P.reset);
         }
         push("", "");
         continue;
@@ -750,14 +796,17 @@ class Screen {
       if (m.role === "tool") {
         const icol = m.ok ? P.mint : P.pink;
         const icon = m.ok ? "✓" : "✗";
-        const nOut = String(m.output || "").split("\n").length;
+        const outStr = stripAnsi(String(m.output == null ? "" : m.output)).replace(/\r/g, "");
+        const outAll = outStr ? outStr.split("\n") : [];
+        const nOut = outAll.length;
         push("", ` ${icol}⏺ ${P.reset + P.bold + P.aqua}${m.name}${P.reset + icol} ${icon}${m.ms != null ? ` ${m.ms.toFixed(1)}s` : ""} ${P.dim}· ${nOut}l${P.reset}`);
-        const outs = String(m.output || "").split("\n").slice(0, 12);
+        const outs = outAll.slice(0, 12);
+        const maxCols = Math.max(8, chatW - 6);
         for (const ol of outs) {
-          const t = ol.slice(0, Math.max(20, W - 12));
+          const t = ol.slice(0, maxCols);
           push("  " + t, P.dim + "  ⎿ " + P.reset + P.dim + t + P.reset);
         }
-        const rest = String(m.output || "").split("\n").length - outs.length;
+        const rest = outAll.length - outs.length;
         if (rest > 0) push("", P.dim + `  ⎿ … +${rest} lignes` + P.reset);
         push("", "");
         continue;
@@ -782,15 +831,16 @@ class Screen {
       const wrapped = [];
       for (const sg of segParts) {
         if (sg.t === "code") {
-          wrapped.push({ fence: true, lang: sg.lang, line: "" });
+          wrapped.push({ fence: true, lang: sg.lang, label: true });
           for (const wl of wrapText(sg.s, innerW)) wrapped.push({ fence: true, lang: sg.lang, line: wl });
-          wrapped.push({ fence: true, lang: sg.lang, line: null });
+          wrapped.push({ fence: true, lang: sg.lang, end: true });
         } else {
           for (const wl of wrapText(sg.s, innerW)) wrapped.push({ fence: false, line: wl });
         }
       }
       if (!wrapped.length) wrapped.push({ fence: false, line: "" });
-      const bw = Math.min(innerW, Math.max(...wrapped.map((l) => (l.line || "").length)));
+      // La largeur du cadre tient compte aussi des étiquettes « ◈ langage ».
+      const bw = Math.min(innerW, Math.max(...wrapped.map((l) => (l.label ? ("◈ " + (l.lang || "code")).length : (l.line || "").length)), 0));
       const padEnd = (s) => s + " ".repeat(Math.max(0, bw - s.length));
       const top = "╭" + "─".repeat(bw + 2) + "╮";
       const bot = "╰" + "─".repeat(bw + 2) + "╯";
@@ -800,11 +850,11 @@ class Screen {
       const fmt = (wl) => (m.role === "assistant" ? mdInline(wl) : wl);
       const rowsO = [headOut, border + top + P.reset];
       for (const w of wrapped) {
-        if (w.fence && w.line === "") {
-          const lbl = "◈ " + (w.lang || "code");
+        if (w.label) {
+          const lbl = ("◈ " + (w.lang || "code")).slice(0, bw);
           rowsV.push(`│ ${padEnd(lbl)} │`);
           rowsO.push(border + "│ " + P.reset + P.bold + P.lavender + padEnd(lbl) + P.reset + border + " │" + P.reset);
-        } else if (w.fence && w.line === null) {
+        } else if (w.end) {
           rowsV.push(bot);
           rowsO.push(border + bot + P.reset);
         } else if (w.fence) {
@@ -827,15 +877,22 @@ class Screen {
         rowsO.push("");
       }
       rowsV.forEach((v, i) => {
-        const left = mine ? " ".repeat(Math.max(0, W - v.length - 1)) : " ";
+        const left = mine ? " ".repeat(Math.max(0, chatW - v.length - 1)) : " ";
         push(left + v, left + rowsO[i]);
       });
     }
     const total = lines.length;
     const maxScroll = Math.max(0, total - viewH);
-    if (this.stuck) this.scroll = 0;
-    if (this.scroll > maxScroll) this.scroll = maxScroll;
-    const start = Math.max(0, total - viewH - this.scroll);
+    this.lastMaxScroll = maxScroll;
+    // En bas (stuck) on suit les nouveaux messages ; en haut on garde la même
+    // portion visible même quand Aura ajoute du texte en dessous.
+    if (this.stuck) { this.scroll = 0; this.viewTop = maxScroll; }
+    else {
+      this.viewTop = Math.max(0, Math.min(this.viewTop, maxScroll));
+      this.scroll = maxScroll - this.viewTop;
+      if (this.scroll <= 0) { this.stuck = true; this.scroll = 0; this.viewTop = maxScroll; }
+    }
+    const start = Math.max(0, maxScroll - this.scroll);
     const visible = lines.slice(start, start + viewH);
     while (visible.length < viewH) visible.unshift(null);
 
@@ -846,38 +903,50 @@ class Screen {
         "",
         `Tape ton message + ${kbd("Entrée")}  •  ${kbd("/")} commandes  •  ${kbd("Ctrl+P")} palette`,
         `${kbd("@fichier")} joint un fichier  •  ${kbd("F1")} aide  •  ${kbd("F2")} API`,
+        `${kbd("PgUp/PgDn")} ou la molette pour remonter le chat`,
         "",
         P.dim + `${AURA_NAME} • ${this.state.effort} • ${this.state.lang || "fr"}` + P.reset,
       ];
       const ws = Math.max(0, Math.floor((viewH - wRow.length) / 2));
       wRow.forEach((r, i) => {
         const plain = stripAnsi(r);
-        const left = " ".repeat(Math.max(0, Math.floor((W - plain.length) / 2)));
+        const left = " ".repeat(Math.max(0, Math.floor((chatW - plain.length) / 2)));
         const idx = ws + i;
         if (idx < visible.length) visible[idx] = { vis: "", out: left + r };
       });
     }
 
     if (this.modal) {
-      const mw = Math.min(62, W - 4);
-      const iw = mw - 4;
-      const fit = (s) => String(s).slice(0, iw) + " ".repeat(Math.max(0, iw - Math.min(String(s).length, iw)));
+      const mw = Math.max(8, Math.min(62, W - 4));
+      const iw = Math.max(4, mw - 4);
+      const fit = (s) => { const t = String(s).slice(0, iw); return t + " ".repeat(Math.max(0, iw - t.length)); };
       const mRows = [];
       mRows.push(P.dim + "╭" + "─".repeat(mw - 2) + "╮" + P.reset);
       mRows.push(P.dim + "│ " + P.reset + P.bold + P.pink + fit("◆ " + this.modal.title) + P.reset + P.dim + " │" + P.reset);
       mRows.push(P.dim + "├" + "─".repeat(mw - 2) + "┤" + P.reset);
       const list = this.modalItems();
-      const mItems = list.slice(0, Math.max(1, viewH - 6));
+      if (this.modal.sel >= list.length) this.modal.sel = Math.max(0, list.length - 1);
+      const windowH = Math.max(1, viewH - 6);
+      let first = 0;
+      if (list.length > windowH) {
+        first = Math.max(0, Math.min(list.length - windowH, this.modal.sel - Math.floor(windowH / 2)));
+        if (this.modal.sel < first) first = this.modal.sel;
+        if (this.modal.sel >= first + windowH) first = this.modal.sel - windowH + 1;
+      }
+      const mItems = list.slice(first, first + windowH);
       mItems.forEach((it, i) => {
-        const txt = ((i === this.modal.sel ? "❯ " : "  ") + (it.label || "")).slice(0, iw);
-        const colored = i === this.modal.sel
+        const sel = first + i === this.modal.sel;
+        const txt = ((sel ? "❯ " : "  ") + (it.label || "")).slice(0, iw);
+        const colored = sel
           ? P.bold + P.pink + "❯ " + P.reset + P.lemon + txt.slice(2) + P.reset
           : P.dim + txt + P.reset;
-        mRows.push(P.dim + "│ " + P.reset + colored + " ".repeat(Math.max(0, iw - Math.min(txt.length, iw))) + P.dim + " │" + P.reset);
+        mRows.push(P.dim + "│ " + P.reset + colored + " ".repeat(Math.max(0, iw - txt.length)) + P.dim + " │" + P.reset);
       });
       const fpieces = [`${kbd("↑↓")} choisir`, `${kbd("Entrée")} valider`, `${kbd("Échap")} fermer`];
       if (this.modal.filterable) fpieces.push(this.modal.filter ? `filtre : ${this.modal.filter}` : "taper pour filtrer");
-      const foot = fpieces.join("   ");
+      if (list.length > windowH) fpieces.push(`${this.modal.sel + 1}/${list.length}`);
+      let foot = fpieces.join("   ");
+      if (stripAnsi(foot).length > iw) foot = truncVis(foot, iw);
       const footPlain = stripAnsi(foot);
       const footPad = Math.max(0, Math.floor((iw - footPlain.length) / 2));
       mRows.push(P.dim + "├" + "─".repeat(mw - 2) + "┤" + P.reset);
@@ -897,28 +966,36 @@ class Screen {
     const HB = "\x1b[48;2;38;36;34m";
     const HF = "\x1b[38;2;216;210;196m";
     const sid8 = (getSessionId() || "").slice(0, 8);
-    let mid = `${sid8 ? sid8 + "  " : ""}${AURA_NAME} • ${this.state.effort}`;
-    const barV = this.quotaPct > 0 ? vbar(this.quotaPct, 8).split(P.reset).join(P.reset + HB + HF) : "";
-    let right = ((this.quotaText || "") + (barV ? " " + stripAnsi(barV) : "")).trim();
-    let maxMid = W - 11 - 3 - right.length - 1;
-    if (maxMid < 8) { right = this.quotaText || ""; maxMid = W - 11 - 3 - right.length - 1; }
-    if (maxMid < 8) { right = ""; maxMid = W - 11 - 3 - 1; }
-    mid = mid.slice(0, Math.max(8, maxMid));
-    const padN = Math.max(0, W - 11 - 3 - mid.length - right.length);
-    let header =
-      HB + HF + " " + P.bold + P.pink + "◤ auracode" + P.reset + HB + HF + " " + P.dim + "│" + P.reset + HB + HF + " " +
-      P.lavender + mid + P.reset + HB + HF +
-      " ".repeat(padN) +
-      P.mint + (this.quotaText || "") + P.reset + HB + HF + (barV ? " " + barV : "");
-    const hv = stripAnsi(header).length;
-    header = (hv < W ? header + HB + HF + " ".repeat(W - hv) : truncVis(header, W)) + P.reset;
+    const midFull = `${sid8 ? sid8 + "  " : ""}${AURA_NAME} • ${this.state.effort}`;
+    const barColored = this.quotaPct > 0 ? vbar(this.quotaPct, 8).split(P.reset).join(P.reset + HB + HF) : "";
+    let qTxt = this.quotaText || "";
+    let barOn = !!barColored;
+    const baseHeadW = 14; // " ◤ auracode │ "
+    const rightLen = () => (qTxt ? qTxt.length + (barOn ? 9 : 0) : 0);
+    // Priorités : marque + quota ; le milieu (session/Aura/effort) se raccourcit d'abord.
+    if (baseHeadW + 4 + 1 + rightLen() > W) barOn = false;
+    if (baseHeadW + 1 + rightLen() > W) qTxt = "";
+    let midTxt = midFull;
+    const availMid = Math.max(0, W - baseHeadW - 1 - rightLen());
+    if (midTxt.length > availMid) midTxt = availMid >= 4 ? midTxt.slice(0, availMid) : "";
+    let header;
+    if (W < 14) {
+      header = HB + HF + stripAnsi(truncVis(" ◤ auracode", Math.max(0, W)));
+    } else {
+      const padN = Math.max(0, W - baseHeadW - midTxt.length - rightLen());
+      let h = HB + HF + " " + P.bold + P.pink + "◤ auracode" + P.reset + HB + HF + " " + P.dim + "│" + P.reset + HB + HF + " ";
+      if (midTxt) h += P.lavender + midTxt + P.reset + HB + HF;
+      h += " ".repeat(padN);
+      if (qTxt) h += P.mint + qTxt + P.reset + HB + HF;
+      if (barOn) h += " " + barColored;
+      header = h + P.reset;
+    }
 
-    let out = "\x1b[?25l\x1b[H";
-    out += header + "\x1b[K\n";
-    const sb = !this.modal ? (this.apiPanel ? this.apiRows(viewH) : this.sidebar ? this.sidebarRows(viewH) : this.account ? this.accountRows(viewH) : null) : null;
-    const msgW = sb ? W - sb.sbW - 1 : W;
+    let out = "\x1b[?25l\x1b[?2026h\x1b[H";
+    out += nl(header);
+    const msgW = chatW;
     const showBar = !sb && !this.modal && maxScroll > 0;
-    const thumbAt = showBar ? Math.round((1 - this.scroll / Math.max(1, maxScroll)) * (viewH - 1)) : -1;
+    const thumbAt = showBar ? Math.round((this.viewTop / Math.max(1, maxScroll)) * (viewH - 1)) : -1;
     visible.forEach((l, i) => {
       let row = l ? l.out : "";
       if (sb) {
@@ -929,36 +1006,61 @@ class Screen {
         const cut = truncVis(row, W - 1);
         const vlen = Math.min(stripAnsi(row).length, W - 1);
         row = cut + " ".repeat(Math.max(0, W - 1 - vlen)) + (i === thumbAt ? P.lavender + "█" + P.reset : P.dim + "│" + P.reset);
+      } else {
+        row = truncVis(row, W);
       }
-      out += row + "\x1b[K\n";
+      out += nl(row);
     });
+    // File d'attente : messages saisis pendant que Aura travaille.
+    if (q.length && queueH > 0) {
+      const qTitle = W >= 44 ? ` ⏳ File d'attente (${q.length}) — envoi auto après la réponse` : ` ⏳ File (${q.length})`;
+      out += nl(P.dim + truncVis(qTitle, W));
+      for (let i = 0; i < qShown; i++) {
+        const msg = String(q[i]).replace(/\s+/g, " ");
+        const line = " " + P.lemon + `${i + 1}.` + P.reset + " " + P.dim + truncVis(msg, Math.max(4, W - 6));
+        out += nl(line);
+      }
+      if (qOverflowRow && qOverflow > 0) out += nl(P.dim + truncVis(` … +${qOverflow} autre${qOverflow > 1 ? "s" : ""} en attente (/queue)`, W));
+    }
     compItems.forEach((it, i) => {
       const sel = i === this.completion.sel;
-      out += (sel ? P.bold + P.pink + "> " + P.lemon + it.display + P.reset : P.dim + "  " + it.display + P.reset) + "\x1b[K\n";
+      const row = sel ? P.bold + P.pink + "> " + P.lemon + it.display + P.reset : P.dim + "  " + it.display + P.reset;
+      out += nl(truncVis(row, W));
     });
 
     let cursorCol = -1, cursorRowOff = 0;
     if (this.confirmState) {
-      const q = (`? ${this.confirmState.q}`).slice(0, W - 12);
-      const chips = this.confirmState.always ? " " + kbd("o") + " " + kbd("t") + " " + kbd("N") : " " + kbd("o") + " " + kbd("N");
-      const chipLen = this.confirmState.always ? 12 : 8;
-      out += "│ " + P.lemon + q + P.reset + chips + " ".repeat(Math.max(0, W - 4 - q.length - chipLen)) + " │" + "\x1b[K\n";
+      let chips = this.confirmState.always ? " " + kbd("o") + " " + kbd("t") + " " + kbd("N") : " " + kbd("o") + " " + kbd("N");
+      if (stripAnsi(chips).length > Math.max(0, W - 8)) chips = "";
+      const chipLen = stripAnsi(chips).length;
+      const q = (`? ${this.confirmState.q}`).slice(0, Math.max(1, W - 4 - chipLen));
+      out += nl("│ " + P.lemon + q + P.reset + chips + " ".repeat(Math.max(0, W - 4 - q.length - chipLen)) + " │");
     } else {
       const inLen = this.input.length;
-      let boxTitle = `─ Écris ton message… (${inLen}) ── Ctrl+J ligne, @fichier `;
-      let boxTitleOut = `${P.dim}─ Écris ton message… ${P.reset + P.lavender}(${inLen})${P.reset + P.dim} ── Ctrl+J ligne, @fichier `;
+      let boxTitle = this.busy
+        ? `─ Écris ton message… (${inLen}) ── Entrée = ajouter à la file `
+        : `─ Écris ton message… (${inLen}) ── Ctrl+J ligne, @fichier `;
+      let boxTitleOut = this.busy
+        ? `${P.dim}─ Écris ton message… ${P.reset + P.lavender}(${inLen})${P.reset + P.dim} ── Entrée = ajouter à la file `
+        : `${P.dim}─ Écris ton message… ${P.reset + P.lavender}(${inLen})${P.reset + P.dim} ── Ctrl+J ligne, @fichier `;
       if (inR.rows.length > inR.shown.length) {
         boxTitle = `─ ↑↓ ${inR.start + 1}-${inR.start + inR.shown.length}/${inR.rows.length} ─ `;
         boxTitleOut = P.dim + boxTitle;
       }
-      out += P.dim + "╭" + boxTitleOut + "─".repeat(Math.max(0, W - 2 - boxTitle.length)) + "╮" + P.reset + "\x1b[K\n";
+      const titleMax = Math.max(0, W - 2);
+      if (boxTitle.length > titleMax) {
+        boxTitle = `─ Message (${inLen}) `;
+        boxTitleOut = `${P.dim}─ Message ${P.reset + P.lavender}(${inLen})${P.reset + P.dim} `;
+        if (boxTitle.length > titleMax) { boxTitle = boxTitle.slice(0, titleMax); boxTitleOut = P.dim + boxTitle; }
+      }
+      out += nl(P.dim + "╭" + boxTitleOut + "─".repeat(Math.max(0, W - 2 - boxTitle.length)) + "╮" + P.reset);
       inR.shown.forEach((r, i) => {
         const gi = inR.start + i;
         const pre = gi === 0 ? "> " : "  ";
-        out += "│ " + P.bold + P.pink + pre + P.reset + r.text + " ".repeat(Math.max(0, fieldW - r.text.length)) + " │" + "\x1b[K\n";
+        out += nl("│ " + P.bold + P.pink + pre + P.reset + r.text + " ".repeat(Math.max(0, fieldW - r.text.length)) + " │");
         if (gi === inR.crow) { cursorCol = 4 + inR.ccol; cursorRowOff = i; }
       });
-      out += P.dim + "╰" + "─".repeat(Math.max(0, W - 2)) + "╯" + P.reset + "\x1b[K\n";
+      out += nl(P.dim + "╰" + "─".repeat(Math.max(0, W - 2)) + "╯" + P.reset);
     }
 
     let sL, sR = "";
@@ -967,9 +1069,9 @@ class Screen {
     if (this.updateAvailable) {
       sL = `↓ MAJ ${this.updateAvailable} • /update`;
     } else if (this.busy && this.thinkSec !== null && this.thinkSec !== undefined) {
-      sL = `✻ Réflexion… ${this.thinkSec.toFixed(0)}s${this.lastTool ? ` · ${this.lastTool}` : ""} (Échap = stop)`;
+      sL = `✻ Réflexion… ${this.thinkSec.toFixed(0)}s${this.lastTool ? ` · ${this.lastTool}` : ""} (Échap = stop)` + (q.length ? ` • ${q.length} en file` : "");
     } else if (this.busy) {
-      sL = "Travail en cours... (Échap = stop)";
+      sL = "Travail en cours... (Échap = stop)" + (q.length ? ` • ${q.length} en file` : "");
     } else if (this.typeTimer) {
       sL = "Aura écrit" + "●".repeat(1 + (Math.floor(Date.now() / 400) % 3));
     } else {
@@ -991,19 +1093,26 @@ class Screen {
     if (tokSum > 0) rParts.push(`~${tokSum >= 1000 ? (tokSum / 1000).toFixed(1) + "k" : tokSum} tok`);
     rParts.push(this.quotaText, br ? `⎇ ${br}` : "", cwd);
     sR = rParts.filter(Boolean).join(" • ");
-    if (this.scroll > 0) sR += (sR ? " • " : "") + "PgDn : bas";
-    if (this.updateAvailable && !this.busy) sR += (sR ? " • " : "") + "Tape /update";
+    // Indicateurs prioritaires en tête de la partie droite (la fin est tronquée si étroit).
+    if (this.scroll > 0) sR = `↑ ${Math.round((this.scroll / Math.max(1, maxScroll)) * 100)}% • PgDn : bas` + (sR ? " • " + sR : "");
+    if (this.updateAvailable && !this.busy) sR = "Tape /update" + (sR ? " • " + sR : "");
     let sLine = sL;
-    if (sR) sLine += " ".repeat(Math.max(1, W - stripAnsi(sL).length - stripAnsi(sR).length)) + sR;
-    if (stripAnsi(sLine).length > W) sLine = truncVis(sLine, W);
+    if (stripAnsi(sLine).length >= W) sLine = truncVis(sL, W);
+    else if (sR) {
+      const room = W - stripAnsi(sLine).length - 1;
+      const rTxt = stripAnsi(sR).length > room ? (room >= 4 ? truncVis(sR, room) : "") : sR;
+      if (rTxt) sLine += " ".repeat(Math.max(1, W - stripAnsi(sLine).length - stripAnsi(rTxt).length)) + rTxt;
+    }
+    const sLen = stripAnsi(sLine).length;
+    if (sLen < W) sLine += " ".repeat(W - sLen);
     const thinking = this.busy && this.thinkSec !== null && this.thinkSec !== undefined;
     out += HB + (thinking ? P.lavender : HF) + sLine + P.reset;
-    process.stdout.write(out);
-
-    if (cursorCol >= 0) {
-      const inputRow = viewH + compH + 2 + cursorRowOff;
-      process.stdout.write(`\x1b[${inputRow + 1};${cursorCol + 1}H\x1b[?25h`);
+    if (cursorCol >= 0 && !this.modal) {
+      const inputRow = viewH + queueH + compH + 2 + cursorRowOff;
+      out += `\x1b[${inputRow + 1};${cursorCol + 1}H\x1b[?25h`;
     }
+    out += "\x1b[?2026l";
+    process.stdout.write(out);
   }
 
   updateCompletion() {
@@ -1117,14 +1226,46 @@ class Screen {
     this.offset = 0;
     this.stuck = true;
     this.scroll = 0;
+    if (this.busy) {
+      // Commande immédiate gérée par main.js (ex : /queue clear), sinon mise en file.
+      if (typeof this.onBusyCommand === "function" && this.onBusyCommand(line)) return;
+      this.queue.push(line);
+      this.render();
+      return;
+    }
+    if (this.typeTimer) {
+      if (this.typingMsg) this.typingMsg.text = this.typingMsg.full;
+      clearInterval(this.typeTimer);
+      this.typeTimer = null;
+      this.typingMsg = null;
+    }
     this.render();
-    if (this.onLine) this.onLine(line);
+    if (this.onLine && !this.stopped) this.onLine(line);
   }
 
   handleKey(str, key) {
+    // Événements souris SGR (molette) : \x1b[<bouton;col;ligneM|m
+    if (this._mouseBuf !== null) {
+      if (str && /^[0-9;Mm]$/.test(str)) {
+        this._mouseBuf += str;
+        const mm = /^(\d+);\d+;\d+[Mm]$/.exec(this._mouseBuf);
+        if (mm) {
+          const btn = parseInt(mm[1], 10) & ~28;
+          this._mouseBuf = null;
+          if (btn === 64) this.scrollBy(3);
+          else if (btn === 65) this.scrollBy(-3);
+          return;
+        }
+        if (this._mouseBuf.length > 24) this._mouseBuf = null;
+        return;
+      }
+      this._mouseBuf = null;
+    }
+    if (key.sequence === "\x1b[<") { this._mouseBuf = ""; return; }
     if (key.ctrl && (key.name === "c" || key.name === "d")) { this.quit(); return; }
-    if (key.name === "pageup") { this.stuck = false; this.scroll += 5; this.render(); return; }
-    if (key.name === "pagedown") { this.stuck = false; this.scroll = Math.max(0, this.scroll - 5); this.render(); return; }
+    const pageStep = Math.max(3, (this.lastViewH || 10) - 2);
+    if (key.name === "pageup") { this.scrollBy(pageStep); return; }
+    if (key.name === "pagedown") { this.scrollBy(-pageStep); return; }
     if (this.celebrating) { this.celebrating = false; return; }
     if (this.modal) {
       const list = this.modalItems();
@@ -1137,6 +1278,7 @@ class Screen {
         this.modal = null;
         if (cb) cb(it ? it.value : null);
         else this.render();
+        if (typeof this.pumpQueue === "function") this.pumpQueue();
         return;
       }
       if (key.name === "escape") {
@@ -1145,6 +1287,7 @@ class Screen {
         this.modal = null;
         if (cb) cb(null);
         else this.render();
+        if (typeof this.pumpQueue === "function") this.pumpQueue();
         return;
       }
       if (this.modal.filterable && str && str.length === 1 && !key.ctrl && !key.meta && str >= " ") {
@@ -1174,6 +1317,7 @@ class Screen {
       else if (c === "n" || key.name === "escape" || key.name === "return") this.resolveConfirm(false);
       return;
     }
+    // Pendant une réponse, on peut continuer à écrire : Entrée met le message en file.
     if (this.busy || this.typeTimer) {
       if (key.name === "escape") {
         if (this.typeTimer && this.typingMsg) {
@@ -1186,8 +1330,8 @@ class Screen {
           this.cancelled = true;
           try { if (this.abort) this.abort.abort(); } catch { /* ignore */ }
         }
+        return;
       }
-      return;
     }
     if (key.ctrl && key.name === "p") { this.openPalette(); return; }
     if (key.ctrl && key.name === "o") { if (typeof this.onQuickSwitch === "function") this.onQuickSwitch(); else { this.input = "/conv "; this.cursor = this.input.length; this.onEdit(); } return; }
