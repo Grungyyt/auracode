@@ -416,6 +416,7 @@ class Screen {
     this.stuck = true;
     this.completion = null;
     this.confirmState = null;
+    this.notify = notifyQuestion;
     this.busy = false;
     this.stopped = false;
     this.queue = [];
@@ -724,6 +725,7 @@ class Screen {
   }
 
   confirm(q, allowAlways = false) {
+    try { if (typeof this.notify === "function") this.notify(q); } catch { /* la notification ne bloque jamais la question */ }
     return new Promise((resolve) => {
       this.confirmState = { q: String(q), resolve, always: !!allowAlways };
       this.render();

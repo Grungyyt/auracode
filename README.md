@@ -38,6 +38,10 @@ Dans l'interface : `/new` `/effort` `/quota` `/image` `/copy` `/export` `/theme`
 
 **F2** affiche l'API actuelle : **AutoAI** (raison : VTH AI est down). AutoAI est un produit de VTH AI.
 
+## Notifications
+
+AuraCode envoie une notification quand Aura termine une tâche et quand elle attend une réponse (question dans sa réponse ou confirmation avant une action). Notification système : toast Windows, centre de notifications macOS, `notify-send` sous Linux ; plus une cloche et une notification du terminal. Pour les couper : variable d'environnement `AURACODE_NO_NOTIF=1`.
+
 ## Première utilisation
 
 Aucun compte ni connexion VTH : AuraCode utilise AutoAI (`https://autoai.vth-game.fun/v1`) avec une clé de service intégrée.

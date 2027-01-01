@@ -46,6 +46,8 @@ fs.mkdirSync(FAKE_HOME, { recursive: true });
 process.env.HOME = FAKE_HOME;
 process.env.USERPROFILE = FAKE_HOME;
 for (const k of ["AUTOAI_API_URL", "AURA_API", "AUTOAI_API_KEY"]) delete process.env[k];
+// Aucune notification système pendant les tests (les tests dédiés passent leurs propres options).
+process.env.AURACODE_NO_NOTIF = "1";
 process.on("exit", () => { try { fs.rmSync(SANDBOX, { recursive: true, force: true }); } catch { /* ignore */ } });
 
 // ---------- Chargement de l'application (vraies sources, sans main.js) ----------
@@ -60,6 +62,7 @@ const EXPORTS = [
   "checkUpdate", "selfUpdate", "localChatLoad", "localChatSave", "TOOLS",
   "cmpVer", "stripAnsi", "wrapText", "wrapRows", "mdInline", "truncVis", "vbar", "calcExpr", "parseDur",
   "exportTxt", "exportHtml", "findMatches", "fmtSize", "loadJson", "saveJson",
+  "notifClean", "extractQuestion", "replyAsksQuestion", "notifTerminalSeq", "notifCommand", "sendNotification", "notifyTaskDone", "notifyTurnEnd", "notifyQuestion",
   "Screen", "COMMANDS", "handleBusyCommand",
 ];
 function loadApp(opts = {}) {
@@ -82,6 +85,7 @@ const {
   checkUpdate, selfUpdate, localChatLoad, localChatSave, TOOLS,
   cmpVer, stripAnsi, wrapText, wrapRows, mdInline, truncVis, vbar, calcExpr, parseDur,
   exportTxt, exportHtml, findMatches, fmtSize,
+  notifClean, extractQuestion, replyAsksQuestion, notifTerminalSeq, notifCommand, sendNotification, notifyTaskDone, notifyTurnEnd, notifyQuestion,
   Screen, COMMANDS, handleBusyCommand,
 } = app;
 
@@ -1048,7 +1052,162 @@ group("interface terminal (Screen)", () => {
 });
 
 // =====================================================================
-// 6. Version, bundle et CI
+// 6. Notifications (fin de tâche, question)
+// =====================================================================
+group("notifications", () => {
+  const capture = (opts = {}) => {
+    const writes = [], spawns = [];
+    const child = { listeners: [], unrefed: false, on(ev) { child.listeners.push(ev); }, unref() { child.unrefed = true; } };
+    const stdout = { write: (s) => { writes.push(String(s)); return true; } };
+    const spawn = (cmd, args, options) => {
+      spawns.push({ cmd, args, options });
+      if (opts.throwSpawn) throw new Error("commande absente");
+      return child;
+    };
+    return { writes, spawns, child, stdout, spawn };
+  };
+
+  test("notifClean nettoie, normalise et borne le texte", (t) => {
+    t.eq(notifClean("  Bonjour\n\tle   monde  "), "Bonjour le monde");
+    t.eq(notifClean("a\x07b\x1b[31mc"), "a b c");
+    t.eq(notifClean("a\x1b]0;titre\x07b"), "a b");
+    t.ok(!notifClean("a;b\x00c").includes("\x00"));
+    t.eq(notifClean("x\u009b31my"), "x 31my", "contrôles C1 nettoyés");
+    t.eq(notifClean("x\u009dy"), "x y");
+    const long = notifClean("x".repeat(500), 20);
+    t.eq(long.length, 20);
+    t.ok(long.endsWith("…"));
+    t.eq(notifClean(null), "");
+  });
+
+  test("replyAsksQuestion et extractQuestion détectent la question hors code", (t) => {
+    t.eq(replyAsksQuestion("Veux-tu que je continue ?"), true);
+    t.eq(extractQuestion("Veux-tu que je continue ?"), "Veux-tu que je continue ?");
+    t.eq(replyAsksQuestion("Terminé.\n\nAs-tu besoin d'autre chose ?"), true);
+    t.eq(extractQuestion("Terminé.\n\nAs-tu besoin d'autre chose ?"), "As-tu besoin d'autre chose ?");
+    t.eq(replyAsksQuestion('Il demande "Tu viens ?"'), true);
+    t.eq(replyAsksQuestion("**Veux-tu que je continue ?**"), true);
+    t.eq(extractQuestion("**Veux-tu que je continue ?**"), "Veux-tu que je continue ?");
+    t.eq(replyAsksQuestion("Question ? `"), true);
+    t.eq(extractQuestion("Question ? `"), "Question ?");
+    t.eq(replyAsksQuestion("J'ai fini, tout est prêt."), false);
+    t.eq(extractQuestion("J'ai fini, tout est prêt."), "");
+    t.eq(replyAsksQuestion("Lien : https://exemple.fr/page?x=1\nFin."), false);
+    t.eq(replyAsksQuestion("```js\nconst x = a ? b : c;\n```"), false);
+  });
+
+  test("notifTerminalSeq génère cloche, OSC 9 et OSC 777", (t) => {
+    const seq = notifTerminalSeq("Aura — Question", "Écrire; ce fichier ?");
+    t.includes(seq, "\x07");
+    t.includes(seq, "\x1b]9;Aura — Question — Écrire; ce fichier ?\x07");
+    t.includes(seq, "\x1b]777;notify;Aura — Question;Écrire, ce fichier ?\x07");
+    t.eq((seq.match(/\x07/g) || []).length, 3);
+  });
+
+  test("notifCommand choisit la commande selon la plateforme", (t) => {
+    const win = notifCommand("win32", "Aura — Question", "Écrire ?");
+    t.eq(win.cmd, "powershell.exe");
+    t.ok(win.args.includes("-WindowStyle") && win.args.includes("Hidden"));
+    const ps = win.args.join(" ");
+    t.includes(ps, "ToastNotificationManager");
+    t.includes(ps, "$env:AURACODE_NOTIF_TITLE");
+    t.includes(ps, "$env:AURACODE_NOTIF_BODY");
+    t.eq(win.env.AURACODE_NOTIF_TITLE, "Aura — Question");
+    t.eq(win.env.AURACODE_NOTIF_BODY, "Écrire ?");
+    const mac = notifCommand("darwin", "Titre", "Corps");
+    t.eq(mac.cmd, "osascript");
+    t.deepEq(mac.args.slice(-2), ["Titre", "Corps"]);
+    t.includes(mac.args, "display notification (item 2 of argv) with title (item 1 of argv)");
+    const lin = notifCommand("linux", "Titre", "Corps");
+    t.eq(lin.cmd, "notify-send");
+    t.deepEq(lin.args, ["-a", "AuraCode", "Titre", "Corps"]);
+    t.eq(notifCommand("freebsd", "T", "B"), null);
+  });
+
+  test("sendNotification écrit au terminal et lance la commande système", (t) => {
+    const c = capture();
+    const ok = sendNotification("Aura — Tâche terminée", "C'est fini", { platform: "linux", env: {}, stdout: c.stdout, spawn: c.spawn });
+    t.eq(ok, true);
+    t.eq(c.writes.length, 1);
+    t.includes(c.writes[0], "\x07\x1b]9;");
+    t.eq(c.spawns.length, 1);
+    t.eq(c.spawns[0].cmd, "notify-send");
+    t.deepEq(c.spawns[0].args, ["-a", "AuraCode", "Aura — Tâche terminée", "C'est fini"]);
+    t.eq(c.spawns[0].options.detached, true);
+    t.eq(c.spawns[0].options.stdio, "ignore");
+    t.eq(c.spawns[0].options.windowsHide, true);
+    t.includes(c.child.listeners, "error", "erreur de commande absorbée");
+    t.eq(c.child.unrefed, true, "processus détaché");
+  });
+
+  test("sendNotification win32 passe le texte par l'environnement", (t) => {
+    const c = capture();
+    sendNotification("Aura — Question", "Écrire ?", { platform: "win32", env: {}, stdout: null, spawn: c.spawn });
+    t.eq(c.spawns.length, 1);
+    t.eq(c.spawns[0].cmd, "powershell.exe");
+    t.eq(c.spawns[0].options.env.AURACODE_NOTIF_TITLE, "Aura — Question");
+    t.eq(c.spawns[0].options.env.AURACODE_NOTIF_BODY, "Écrire ?");
+    t.eq(c.writes.length, 0, "pas de séquence terminal sans TTY");
+  });
+
+  test("sendNotification se coupe avec AURACODE_NO_NOTIF", (t) => {
+    const c = capture();
+    t.eq(sendNotification("T", "B", { platform: "linux", env: { AURACODE_NO_NOTIF: "1" }, stdout: c.stdout, spawn: c.spawn }), false);
+    t.eq(c.writes.length, 0);
+    t.eq(c.spawns.length, 0);
+    t.eq(sendNotification("T", "B", { platform: "linux", env: { AURACODE_NO_NOTIF: "true" }, stdout: c.stdout, spawn: c.spawn }), false);
+    t.eq(sendNotification("T", "B", { platform: "linux", env: { AURACODE_NO_NOTIF: "0" }, stdout: null, spawn: c.spawn }), true);
+    t.eq(c.spawns.length, 1);
+  });
+
+  test("sendNotification tolère une commande absente ou en échec", (t) => {
+    const c = capture();
+    t.eq(sendNotification("T", "B", { platform: "linux", env: {}, stdout: null, spawn: c.spawn }), true);
+    t.includes(c.child.listeners, "error");
+    t.eq(sendNotification("T", "B", { platform: "linux", env: {}, stdout: null, spawn: () => { throw new Error("absent"); } }), true, "ne plante pas si spawn échoue");
+    const resilient = sendNotification("T", "B", { platform: "freebsd", env: {}, stdout: { write() { throw new Error("stdout cassé"); } }, spawn: c.spawn });
+    t.eq(resilient, true, "ne plante pas si stdout échoue");
+  });
+
+  test("notifyTurnEnd choisit tâche terminée ou question", (t) => {
+    const calls = [];
+    const fakeSpawn = (cmd, args, options) => { calls.push({ cmd, args, env: options.env }); return { on() {}, unref() {} }; };
+    const base = { platform: "linux", env: {}, stdout: null, spawn: fakeSpawn };
+    notifyTurnEnd("J'ai terminé le fichier.", base);
+    t.deepEq(calls[0].args, ["-a", "AuraCode", "Aura — Tâche terminée", "J'ai terminé le fichier."]);
+    notifyTurnEnd("Veux-tu que je continue ?", base);
+    t.deepEq(calls[1].args, ["-a", "AuraCode", "Aura — Question", "Veux-tu que je continue ?"]);
+    const longReply = "Voici le rapport complet.\n" + "Détail. ".repeat(40) + "\n\n**Veux-tu que je continue ?**";
+    notifyTurnEnd(longReply, base);
+    t.deepEq(calls[2].args, ["-a", "AuraCode", "Aura — Question", "Veux-tu que je continue ?"], "la question réelle est affichée, pas le début tronqué");
+    notifyTurnEnd("", base);
+    t.deepEq(calls[3].args, ["-a", "AuraCode", "Aura — Tâche terminée", "Aura a terminé sa tâche."]);
+    notifyQuestion("Écrire ce fichier ?", base);
+    t.deepEq(calls[4].args, ["-a", "AuraCode", "Aura — Question", "Écrire ce fichier ?"]);
+    notifyTaskDone("Plan prêt (3 étapes).", base);
+    t.deepEq(calls[5].args, ["-a", "AuraCode", "Aura — Tâche terminée", "Plan prêt (3 étapes)."]);
+    t.eq(calls.length, 6);
+  });
+
+  test("Screen.confirm notifie la question posée", async (t) => {
+    const s = makeScreen(t, { cols: 80, rows: 24 });
+    const calls = [];
+    s.notify = (q) => calls.push(q);
+    await t.captureStdout(() => { s.confirm("Écrire ce fichier ?", true); });
+    t.deepEq(calls, ["Écrire ce fichier ?"]);
+    await t.captureStdout(() => s.handleKey("", { name: "escape" }));
+    const s2 = makeScreen(t, { cols: 80, rows: 24 });
+    let threw = false;
+    s2.notify = () => { threw = true; throw new Error("notif cassée"); };
+    await t.captureStdout(() => { s2.confirm("Exécuter ?", false); });
+    t.eq(threw, true, "notification appelée");
+    t.ok(s2.confirmState, "la confirmation reste ouverte même si la notif échoue");
+    await t.captureStdout(() => s2.resolveConfirm(false));
+  });
+});
+
+// =====================================================================
+// 7. Version, bundle et CI
 // =====================================================================
 group("version, bundle et CI", () => {
   test("la version de package.json est valide et injectée dans les prompts", (t) => {

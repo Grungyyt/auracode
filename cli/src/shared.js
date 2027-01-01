@@ -934,6 +934,113 @@ function stopTimer(screen, silent) {
   }
 }
 
+// ---------- Notifications système (fin de tâche, question) ----------
+const NOTIF_TITLE_MAX = 80;
+const NOTIF_BODY_MAX = 160;
+// Texte nettoyé : sans séquences de contrôle (C0, C1, DEL), espaces normalisés, borné avec « … ».
+function notifClean(text, max = NOTIF_BODY_MAX) {
+  const s = String(text == null ? "" : text)
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, " ")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, " ")
+    .replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const n = Math.max(1, max | 0 || NOTIF_BODY_MAX);
+  return s.length > n ? s.slice(0, Math.max(0, n - 1)).trimEnd() + "…" : s;
+}
+// Dernière ligne interrogative d'un texte (hors blocs de code et code inline), nettoyée ; "" sinon.
+function extractQuestion(text) {
+  const s = String(text || "").replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
+  const lines = s.split("\n").map((l) => l.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/\?[ \t"'»)\]*_~`]*$/.test(lines[i])) {
+      const plain = lines[i].replace(/^[\s>#-]+/, "").replace(/[*_~`]+/g, "").trim();
+      return notifClean(plain, NOTIF_BODY_MAX);
+    }
+  }
+  return "";
+}
+// La réponse d'Aura pose-t-elle une question ?
+function replyAsksQuestion(text) {
+  return extractQuestion(text) !== "";
+}
+// Séquences terminal : cloche + OSC 9 (iTerm2, etc.) + OSC 777 (kitty, foot, etc.).
+function notifTerminalSeq(title, body) {
+  const t = notifClean(title, NOTIF_TITLE_MAX) || "AuraCode";
+  const b = notifClean(body, NOTIF_BODY_MAX);
+  const plain = notifClean(t + (b ? " — " + b : ""), NOTIF_TITLE_MAX + NOTIF_BODY_MAX + 3);
+  return "\x07" + `\x1b]9;${plain}\x07` + `\x1b]777;notify;${t.replace(/;/g, ",")};${b.replace(/;/g, ",")}\x07`;
+}
+// Commande système (pure) : toast Windows, osascript macOS, notify-send Linux.
+function notifCommand(platform, title, body) {
+  const t = notifClean(title, NOTIF_TITLE_MAX) || "AuraCode";
+  const b = notifClean(body, NOTIF_BODY_MAX);
+  if (platform === "win32") {
+    const ps = [
+      "$ErrorActionPreference='SilentlyContinue';",
+      "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null;",
+      "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null;",
+      "$t=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);",
+      "$n=$t.GetElementsByTagName('text');",
+      "$n.Item(0).AppendChild($t.CreateTextNode($env:AURACODE_NOTIF_TITLE)) > $null;",
+      "$n.Item(1).AppendChild($t.CreateTextNode($env:AURACODE_NOTIF_BODY)) > $null;",
+      "$toast=[Windows.UI.Notifications.ToastNotification]::new($t);",
+      "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast);",
+    ].join(" ");
+    return { cmd: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps], env: { AURACODE_NOTIF_TITLE: t, AURACODE_NOTIF_BODY: b } };
+  }
+  if (platform === "darwin") {
+    return {
+      cmd: "osascript",
+      args: ["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", t, b],
+      env: {},
+    };
+  }
+  if (platform === "linux") return { cmd: "notify-send", args: ["-a", "AuraCode", t, b], env: {} };
+  return null;
+}
+// Envoie une notification : toujours via le terminal si TTY, + notification système si possible.
+// AURACODE_NO_NOTIF=1 coupe tout. Ne bloque jamais et n'échoue jamais.
+function sendNotification(title, body, opts = {}) {
+  const env = opts.env || process.env;
+  if (env && /^(1|true|yes|on)$/i.test(String(env.AURACODE_NO_NOTIF || "").trim())) return false;
+  const t = notifClean(title, NOTIF_TITLE_MAX) || "AuraCode";
+  const b = notifClean(body, NOTIF_BODY_MAX);
+  const stdout = opts.stdout !== undefined ? opts.stdout : (process.stdout && process.stdout.isTTY ? process.stdout : null);
+  if (stdout && typeof stdout.write === "function") {
+    try { stdout.write(notifTerminalSeq(t, b)); } catch { /* ignore */ }
+  }
+  const plan = notifCommand(opts.platform || process.platform, t, b);
+  if (plan) {
+    try {
+      const spawnFn = opts.spawn || spawn;
+      const child = spawnFn(plan.cmd, plan.args, {
+        env: { ...process.env, ...(plan.env || {}) },
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      if (child && typeof child.on === "function") child.on("error", () => { /* commande absente : silencieux */ });
+      if (child && typeof child.unref === "function") child.unref();
+    } catch { /* ignore */ }
+  }
+  return true;
+}
+// Tâche terminée (réponse sans question, commande longue : plan, image, tests, mise à jour...).
+function notifyTaskDone(detail, opts = {}) {
+  return sendNotification("Aura — Tâche terminée", notifClean(detail, NOTIF_BODY_MAX) || "Aura a terminé sa tâche.", opts);
+}
+// Fin de tour : « Question » (dernière question de la réponse) ou « Tâche terminée ».
+function notifyTurnEnd(reply, opts = {}) {
+  const q = extractQuestion(reply);
+  if (q) return sendNotification("Aura — Question", q, opts);
+  return notifyTaskDone(reply, opts);
+}
+// Question posée à l'utilisateur (confirmation avant écriture/exécution/ouverture, etc.).
+function notifyQuestion(question, opts = {}) {
+  return sendNotification("Aura — Question", notifClean(question, NOTIF_BODY_MAX) || "Aura attend ta réponse.", opts);
+}
+
 // ---------- Moteurs V1 ----------
 // Diff unifié simplifié (borné) : ["- vieux", "+ neuf", "  ctx", "…"].
 const diffLines = (a, b, ctx = 3, max = 60) => {
@@ -987,6 +1094,7 @@ async function askModel(screen, state, text, model, effort = "middle") {
   const reply = String(d.reply || "").trim() || "(vide)";
   screen.assistant(reply, { ms: (Date.now() - t0) / 1000, tok: Math.max(1, Math.round(reply.length / 4)) });
   await screen.refreshQuota();
+  notifyTurnEnd(reply);
 }
 const MACROS_FILE = path.join(HOME, "macros.json");
 // Usage disque borné : {bytes, files, capped}.

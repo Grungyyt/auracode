@@ -132,6 +132,7 @@ async function runTUI(state, updateAvailable) {
             const d = await api("/api/image", { prompt: arg, session_id: sid }, state.key);
             screen.assistant(`![image](${d.image_url})`);
             await screen.refreshQuota();
+            notifyTaskDone("Image générée : " + arg);
           } catch (e) { screen.sys("Erreur : " + e.message); }
           screen.busy = false;
           screen.render();
@@ -252,6 +253,7 @@ async function runTUI(state, updateAvailable) {
               }, state.key);
               screen.messages.unshift({ role: "system", text: "📌 Mémoire : " + String(d.reply || "").trim().slice(0, 1200) });
               screen.sys(`Compacté + résumé (${dropped.length} blocs → mémoire).`);
+              notifyTaskDone("Conversation compactée.");
             } catch (e) {
               screen.sys("Résumé impossible (" + e.message + "), compactage simple.");
             }
@@ -453,6 +455,8 @@ async function runTUI(state, updateAvailable) {
           if (lines.some((l) => /Mis à jour vers/i.test(l))) screen.updateAvailable = null;
           lines.forEach((l) => screen.sys(l));
           screen.render();
+          const updated = lines.find((l) => /Mis à jour vers/i.test(l));
+          if (updated) notifyTaskDone(updated);
           return;
         }
         case "calc": {
@@ -781,6 +785,7 @@ async function runTUI(state, updateAvailable) {
           const t0 = Date.now();
           const res = await shellOut(cmd, 120000);
           screen.tool("test", true, (Date.now() - t0) / 1000, res);
+          notifyTaskDone("Tests terminés : " + cmd);
           return;
         }
         case "git": {
@@ -1035,6 +1040,7 @@ async function runTUI(state, updateAvailable) {
             screen.sys(`Plan (${steps.length} étapes) — /go une par une, /goall tout :`);
             steps.forEach((s, i) => screen.sys(`  ${i + 1}. ${s}`));
             await screen.refreshQuota();
+            notifyTaskDone(`Plan prêt (${steps.length} étapes) : ${arg}`);
           } catch (e) { screen.sys("Erreur : " + e.message); }
           screen.busy = false; screen.render();
           return;
@@ -1974,9 +1980,10 @@ async function runTUI(state, updateAvailable) {
     screen.cancelled = false;
     screen.abort = new AbortController();
     screen.render();
+    let lastReply = "";
     const ui = {
       sys: (t, dim) => screen.sys(t),
-      assistant: (t) => screen.assistant(t),
+      assistant: (t) => { lastReply = String(t || ""); screen.assistant(t); },
       thinking: (s) => screen.thinking(s),
       confirm: (q, always) => screen.confirm(q, always),
       permitted: (n) => !!(screen.permits || {})[n],
@@ -1987,9 +1994,11 @@ async function runTUI(state, updateAvailable) {
       signal: screen.abort.signal,
     };
     const t0 = Date.now();
+    let turnOk = true;
     try {
       await agentTurn(send, state.key, state.model, state.effort, ui, state.lang || "fr");
     } catch (e) {
+      turnOk = false;
       if (e && e.name === "AbortError") screen.sys("Interrompu (Échap).");
       else {
         const d = e.data || {};
@@ -2006,6 +2015,8 @@ async function runTUI(state, updateAvailable) {
     screen.abort = null;
     await screen.refreshQuota();
     screen.render();
+    // Notification : tâche terminée ou question posée dans la réponse (jamais si erreur/arrêt).
+    if (turnOk && !screen.cancelled && lastReply.trim()) notifyTurnEnd(lastReply);
   };
 
   // File d'attente : envoie les messages saisis pendant qu'Aura travaille, dans l'ordre.
