@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "updated": "2027-01-01",
+  "site": "https://ai.vth-mc.fr/auracode/skills",
+  "plugins": [
+    {
+      "id": "web-dev",
+      "name": "Développeur web",
+      "desc": "Crée et corrige sites et applications web (HTML, CSS, JS, React).",
+      "category": "Code",
+      "icon": "🌐",
+      "author": "VTH Group",
+      "version": "1.0",
+      "file": "web-dev.md"
+    },
+    {
+      "id": "bug-hunter",
+      "name": "Chasseur de bugs",
+      "desc": "Trouve la cause d'un bug et le corrige sans casser le reste.",
+      "category": "Code",
+      "icon": "🐞",
+      "author": "VTH Group",
+      "version": "1.0",
+      "file": "bug-hunter.md"
+    },
+    {
+      "id": "doc-writer",
+      "name": "Rédacteur de documentation",
+      "desc": "Écrit des README, guides et modes d'emploi clairs.",
+      "category": "Documentation",
+      "icon": "📝",
+      "author": "VTH Group",
+      "version": "1.0",
+      "file": "doc-writer.md"
+    },
+    {
+      "id": "redaction",
+      "name": "Rédaction claire",
+      "desc": "Rédige e-mails, résumés et annonces courts et clairs.",
+      "category": "Rédaction",
+      "icon": "✍️",
+      "author": "VTH Group",
+      "version": "1.0",
+      "file": "redaction.md"
+    },
+    {
+      "id": "data-wizard",
+      "name": "Données et tableurs",
+      "desc": "Analyse et nettoie CSV, JSON, Excel et tableaux.",
+      "category": "Données",
+      "icon": "📊",
+      "author": "VTH Group",
+      "version": "1.0",
+      "file": "data-wizard.md"
+    },
+    {
+      "id": "shell-pro",
+      "name": "Expert terminal",
+      "desc": "Commandes PowerShell, cmd et bash sûres et expliquées.",
+      "category": "Terminal",
+      "icon": "💻",
+      "author": "VTH Group",
+      "version": "1.0",
+      "file": "shell-pro.md"
+    },
+    {
+      "id": "git-master",
+      "name": "Git et GitHub",
+      "desc": "Gère versions, branches, commits et pull requests.",
+      "category": "Code",
+      "icon": "🔀",
+      "author": "VTH Group",
+      "version": "1.0",
+      "file": "git-master.md"
+    },
+    {
+      "id": "seo-web",
+      "name": "Référencement web",
+      "desc": "Améliore titres, contenus, vitesse et référencement.",
+      "category": "Web",
+      "icon": "🔎",
+      "author": "VTH Group",
+      "version": "1.0",
+      "file": "seo-web.md"
+    },
+    {
+      "id": "design-ui",
+      "name": "Design d'interface",
+      "desc": "Des interfaces lisibles, belles et accessibles.",
+      "category": "Design",
+      "icon": "🎨",
+      "author": "VTH Group",
+      "version": "1.0",
+      "file": "design-ui.md"
+    },
+    {
+      "id": "teacher",
+      "name": "Professeur patient",
+      "desc": "Explique avec des exemples, des exercices et des questions.",
+      "category": "Apprentissage",
+      "icon": "🎓",
+      "author": "VTH Group",
+      "version": "1.0",
+      "file": "teacher.md"
+    }
+  ]
+}

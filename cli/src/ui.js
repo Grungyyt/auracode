@@ -379,7 +379,8 @@ const COMMANDS = [
   { name: "/rewind", desc: "Annule une écriture : /rewind [n|liste]" },
   { name: "/init", desc: "Crée AURA.md (mémoire projet)" },
   { name: "/cost", desc: "Coût estimé de la session" },
-  { name: "/skill", desc: "Compétence perso : /skill <nom>", skills: true },
+  { name: "/skills", desc: "Plugins : installer, activer", values: ["list", "install", "on", "off", "remove", "catalog", "web"] },
+  { name: "/skill", desc: "Alias : activer un plugin", skills: true },
   { name: "/auto", desc: "Règle auto : /auto <outil> <allow|deny|ask>" },
   { name: "/permissions", desc: "Voir les règles auto" },
   { name: "/admin-stats", desc: "Indisponible avec AutoAI" },
@@ -401,6 +402,157 @@ function handleBusyCommand(screen, line) {
     return true;
   }
   return false;
+}
+
+// Arguments d'une commande /skills : les guillemets gardent les espaces (/skills install "Rédacteur de documentation").
+function parseSkillArgs(s) {
+  const out = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(String(s || "")))) out.push(m[1] != null ? m[1] : m[2] != null ? m[2] : m[3]);
+  return out;
+}
+
+async function handleSkillsCommand(screen, arg) {
+  // /skills : panneau des plugins installés, catalogue en ligne, activation, retrait.
+  const parts = parseSkillArgs(arg);
+  const sub = (parts[0] || "").toLowerCase();
+  const rest = parts.slice(1);
+  const siteLabel = "🌐 Ouvrir " + SKILLS_SITE.replace(/^https?:\/\//, "");
+  const isOn = (id) => skillsIsActive(id);
+  const openSite = async () => {
+    screen.sys("Catalogue des plugins : " + SKILLS_SITE);
+    try { await openUrl(SKILLS_SITE); screen.sys("Page ouverte dans ton navigateur."); }
+    catch { screen.sys("Ouvre ce lien dans ton navigateur pour parcourir les plugins."); }
+  };
+  const printList = () => {
+    const all = listSkills();
+    if (!all.length) {
+      screen.sys("Aucun plugin installé. Ouvre " + SKILLS_SITE + " ou tape /skills pour en installer un.");
+      return;
+    }
+    screen.sys(`Plugins installés (${all.length}) — ● actif, ○ inactif :`);
+    all.forEach((s) => screen.sys(`  ${isOn(s.id) ? "●" : "○"} ${s.id} — ${s.name}${s.desc ? " : " + s.desc : ""}`));
+    screen.sys("Activer/désactiver : /skills on <id> | /skills off <id> · Panneau : /skills");
+  };
+  function showInstalled() {
+    const items = listSkills().map((s) => ({
+      label: `${isOn(s.id) ? "●" : "○"} ${s.id} — ${s.name}`.slice(0, 56),
+      value: "toggle:" + s.id,
+    }));
+    items.push({ label: "＋ Installer un plugin (en ligne)", value: "__catalog" });
+    items.push({ label: siteLabel, value: "__site" });
+    screen.openModal("Plugins — Entrée activer/désactiver", items, async (v) => {
+      if (!v) { screen.render(); return; }
+      if (v === "__site") { await openSite(); return; }
+      if (v === "__catalog") { await showCatalog(); return; }
+      if (!v.startsWith("toggle:")) return;
+      const id = v.slice(7);
+      const on = !isOn(id);
+      skillsActivate(id, on);
+      const hit = listSkills().find((s) => s.id.toLowerCase() === id.toLowerCase());
+      screen.sys(`${on ? "Plugin activé" : "Plugin désactivé"} : ${id}${hit ? " — " + hit.name : ""}`);
+      showInstalled();
+    });
+  }
+  async function showCatalog() {
+    screen.busy = true; screen.render();
+    let cat = null;
+    try { cat = await skillsCatalogFetch(); }
+    catch (e) {
+      screen.busy = false;
+      screen.sys("Catalogue indisponible (" + e.message + "). Ouvre " + SKILLS_SITE + " ou tape /skills install <id>.");
+      return;
+    }
+    screen.busy = false;
+    const renderCatalog = () => {
+      const installed = new Set(listSkills().map((s) => s.id.toLowerCase()));
+      const items = cat.plugins.map((p) => {
+        const have = installed.has(p.id.toLowerCase());
+        const mark = !have ? "＋" : isOn(p.id) ? "●" : "○";
+        const label = `${mark} ${p.icon ? p.icon + " " : ""}${p.name} — ${p.desc || p.id}`;
+        return { label: label.slice(0, 56), value: "install:" + p.id };
+      });
+      items.push({ label: siteLabel, value: "__site" });
+      screen.openModal("Plugins en ligne — Entrée installer", items, async (v) => {
+        if (!v) { screen.render(); return; }
+        if (v === "__site") { await openSite(); return; }
+        if (!v.startsWith("install:")) return;
+        const id = v.slice(8);
+        if (installed.has(id.toLowerCase())) {
+          screen.sys(`Déjà installé : ${id} — active-le ou désactive-le avec /skills.`);
+          renderCatalog();
+          return;
+        }
+        screen.busy = true; screen.render();
+        try {
+          const r = await skillsInstall(id);
+          screen.busy = false;
+          screen.sys(`Plugin installé et activé : ${r.id} — ${r.name}${r.desc ? " : " + r.desc : ""}`);
+        } catch (e) {
+          screen.busy = false;
+          screen.sys("Installation impossible : " + e.message);
+        }
+        renderCatalog();
+      });
+    };
+    renderCatalog();
+  }
+  if (!sub) { showInstalled(); return; }
+  if (["list", "ls", "status", "liste"].includes(sub)) { printList(); return; }
+  if (["help", "aide", "?"].includes(sub)) {
+    screen.sys("Plugins : /skills [list | install <id|lien> | on <id> | off [id] | remove <id> | catalog | web]");
+    screen.sys("Sans argument : panneau (Entrée active/désactive). Catalogue : " + SKILLS_SITE);
+    return;
+  }
+  if (["catalog", "catalogue", "browse", "online", "get"].includes(sub)) { await showCatalog(); return; }
+  if (["site", "web", "open", "browser", "ouvrir", "page"].includes(sub)) { await openSite(); return; }
+  if (["install", "add", "ajouter"].includes(sub)) {
+    if (!rest.length) { await showCatalog(); return; }
+    screen.busy = true; screen.render();
+    for (const token of rest) {
+      try {
+        const r = await skillsInstall(token);
+        screen.sys(`Plugin installé et activé : ${r.id} — ${r.name}.`);
+      } catch (e) { screen.sys(`Échec (${token}) : ${e.message}`); }
+    }
+    screen.busy = false; screen.render();
+    return;
+  }
+  if (["on", "enable", "activer", "off", "disable", "désactiver", "desactiver"].includes(sub)) {
+    const on = ["on", "enable", "activer"].includes(sub);
+    if (!rest.length) {
+      if (on) { screen.sys("Usage : /skills on <id>"); return; }
+      skillsSetActive([]);
+      screen.sys("Tous les plugins sont désactivés.");
+      return;
+    }
+    for (const token of rest) {
+      const hit = skillsFind(token);
+      if (!hit) {
+        if (on) screen.sys(`Plugin non installé : ${token}. Installe-le avec /skills install ${cleanSkillId(token) || token}.`);
+        else screen.sys(`Plugin non installé : ${token}`);
+        continue;
+      }
+      if (isOn(hit.id) === on) { screen.sys(`${on ? "Déjà actif" : "Déjà inactif"} : ${hit.id} — ${hit.name}`); continue; }
+      skillsActivate(hit.id, on);
+      screen.sys(on ? `Plugin activé : ${hit.id} — ${hit.name} (injecté à chaque réponse).` : `Plugin désactivé : ${hit.id} — ${hit.name}`);
+    }
+    screen.render();
+    return;
+  }
+  if (["remove", "rm", "uninstall", "delete", "del", "supprimer"].includes(sub)) {
+    if (!rest.length) { screen.sys("Usage : /skills remove <id>"); return; }
+    for (const token of rest) {
+      const hit = skillsFind(token);
+      if (!hit) { screen.sys(`Plugin non installé : ${token}`); continue; }
+      skillRemove(hit.id);
+      screen.sys(`Plugin supprimé : ${hit.id} — ${hit.name}`);
+    }
+    screen.render();
+    return;
+  }
+  screen.sys("Usage : /skills [list | install <id|lien> | on <id> | off [id] | remove <id> | catalog | web]");
 }
 
 class Screen {

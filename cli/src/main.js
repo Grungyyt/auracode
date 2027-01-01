@@ -1192,20 +1192,25 @@ async function runTUI(state, updateAvailable) {
         case "skill": {
           const all = listSkills();
           if (!arg) {
-            if (!all.length) { screen.sys(`Aucune compétence. Crée des fichiers .md dans ${SKILLS_DIR} puis /skill <nom>.`); return; }
-            screen.sys("Compétences :");
-            all.forEach((s) => screen.sys(`  ${s.id} — ${s.name}${s.desc ? " : " + s.desc.slice(0, 60) : ""}`));
+            if (!all.length) { screen.sys(`Aucun plugin. Installe-en avec /skills ou sur ${SKILLS_SITE}.`); return; }
+            const ids = skillsActiveIds();
+            screen.sys("Plugins :");
+            all.forEach((s) => screen.sys(`  ${ids.includes(s.id) ? "●" : "○"} ${s.id} — ${s.name}${s.desc ? " : " + s.desc.slice(0, 60) : ""}`));
             return;
           }
-          if (arg === "off") {
-            try { const c = loadJson(CONFIG_FILE, {}); delete c.skill; saveJson(CONFIG_FILE, c); } catch { /* ignore */ }
+          if (String(arg).toLowerCase() === "off") {
+            try { skillsSetActive([]); } catch { /* ignore */ }
             screen.sys("Compétence désactivée.");
             return;
           }
-          const hit = all.find((s) => s.id === arg) || all.find((s) => s.name.toLowerCase() === String(arg).toLowerCase());
-          if (!hit) { screen.sys(`Introuvable : ${arg} (/skill pour la liste)`); return; }
-          try { const c = loadJson(CONFIG_FILE, {}); c.skill = hit.id; saveJson(CONFIG_FILE, c); } catch { /* ignore */ }
+          const hit = skillsFind(arg);
+          if (!hit) { screen.sys(`Introuvable : ${arg} (/skills pour la liste)`); return; }
+          try { skillsSetActive([hit.id]); } catch { /* ignore */ }
           screen.sys(`Compétence active : ${hit.id} — ${hit.name} (injectée à chaque réponse, /skill off pour couper)`);
+          return;
+        }
+        case "skills": {
+          await handleSkillsCommand(screen, arg);
           return;
         }
         case "auto": case "allow": case "deny": {
@@ -2103,7 +2108,7 @@ async function main() {
   let args = process.argv.slice(2);
   if (args.includes("--version") || args.includes("-v")) { console.log(`${PKG.version} (build ${buildId()})`); return; }
   if (args.includes("--help") || args.includes("-h")) {
-    console.log(`AuraCode v${PKG.version} — propulsé par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR})\n\nUsage:\n  auracode              Démarre l'assistant (intro + chat)\n  auracode setup          Écran d'installation pastel (effort)\n  auracode login          Vérifie AutoAI (sans connexion VTH)\n  auracode logout         Indique comment changer de clé AutoAI\n  auracode new            Nouvelle conversation\n  auracode update         Met à jour le .exe (Windows)\n  auracode uninstall      Désinstalle (confirmation, données effacées)\n  auracode --effort X     Effort (low, middle, high, xhigh)\n  auracode "question"       Réponse unique sans ouvrir l'interface\n  auracode -p "question" [--output-format=json]  Réponse directe scriptable (pipe/CI)\n  Plein écran : F2 = API actuelle • /new /effort /lang /sessions /conv /resume /retry /bash /read /run /write /mkdir /touch /init /rewind /cost /skill /auto /permissions /reach /doctor /stats /quota /image /copy /export /theme /update /queue /clear /help (/tape /help pour tout voir, !cmd = shell direct, Ctrl+O = switch conv)\n`);
+    console.log(`AuraCode v${PKG.version} — propulsé par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR})\n\nUsage:\n  auracode              Démarre l'assistant (intro + chat)\n  auracode setup          Écran d'installation pastel (effort)\n  auracode login          Vérifie AutoAI (sans connexion VTH)\n  auracode logout         Indique comment changer de clé AutoAI\n  auracode new            Nouvelle conversation\n  auracode update         Met à jour le .exe (Windows)\n  auracode uninstall      Désinstalle (confirmation, données effacées)\n  auracode --effort X     Effort (low, middle, high, xhigh)\n  auracode "question"       Réponse unique sans ouvrir l'interface\n  auracode -p "question" [--output-format=json]  Réponse directe scriptable (pipe/CI)\n  Plein écran : F2 = API actuelle • /new /effort /lang /sessions /conv /resume /retry /bash /read /run /write /mkdir /touch /init /rewind /cost /skills /auto /permissions /reach /doctor /stats /quota /image /copy /export /theme /update /queue /clear /help (/tape /help pour tout voir, !cmd = shell direct, Ctrl+O = switch conv)\n`);
     return;
   }
   purgeStoredSecrets();

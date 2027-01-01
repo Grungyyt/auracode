@@ -42,6 +42,15 @@ Dans l'interface : `/new` `/effort` `/quota` `/image` `/copy` `/export` `/theme`
 
 Les conversations sont enregistrées sur ton PC dans `~/.auracode/conversations.json`. Quand tu relances `auracode` dans le même dossier, Aura reprend la dernière conversation avec ses messages. `/conv` (ou Ctrl+O), `/sessions` et `/resume` ouvrent une conversation enregistrée. `/new` démarre une conversation vide et `/clear` efface l'écran et la mémoire locale de la conversation affichée. Les 40 dernières conversations sont conservées.
 
+## Plugins (`/skills`)
+
+AuraCode a des plugins (compétences) qui donnent à Aura une méthode de travail pour un domaine : développement web, chasse de bugs, rédaction, données, terminal, Git, référencement, design, apprentissage, etc. Le catalogue est sur **https://ai.vth-mc.fr/auracode/skills**.
+
+- `/skills` ouvre le panneau des plugins : sélectionne un plugin pour l'activer ou le désactiver, ou choisis « Installer un plugin » pour prendre un plugin du catalogue en ligne.
+- `/skills install <id>` installe et active un plugin (exemple : `/skills install web-dev`). Un lien `.md` marche aussi.
+- `/skills on <id>`, `/skills off [id]` et `/skills remove <id>` activent, désactivent ou suppriment un plugin. Plusieurs plugins peuvent être actifs en même temps.
+- Les plugins sont de simples fichiers Markdown dans `~/.auracode/skills`. Aucun code n'est exécuté : leurs consignes sont ajoutées au prompt d'Aura. L'ancien `/skill <nom>` reste disponible.
+
 ## Notifications
 
 AuraCode envoie une notification quand Aura termine une tâche et quand elle attend une réponse (question dans sa réponse ou confirmation avant une action). Notification système : toast Windows, centre de notifications macOS, `notify-send` sous Linux ; plus une cloche et une notification du terminal. Pour les couper : variable d'environnement `AURACODE_NO_NOTIF=1`.

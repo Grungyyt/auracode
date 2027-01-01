@@ -25,7 +25,7 @@ const API = AUTOAI_BASE;
 const AURA_NAME = "Aura";
 const AURA_IDENTITY = `Ton nom est ${AURA_NAME} (l'IA d'AuraCode). Si on te demande qui tu es ou comment tu t'appelles, réponds ${AURA_NAME}.`;
 // Ce que l'IA doit savoir d'AuraCode (présentation, créateur, moteur, capacités).
-const AURACODE_ABOUT = `AuraCode (version ${PKG.version}) est un assistant IA en terminal créé par VTH Group, qui pilote le PC de l'utilisateur. ${AURA_NAME} est l'IA d'AuraCode ; présente-toi toujours comme ${AURA_NAME}, sans nom de modèle technique. AuraCode est propulsé par ${AUTOAI_PRODUCT}, un produit de ${AUTOAI_VENDOR} (aucun compte VTH requis). Il fonctionne sur Windows (.exe) ou avec npm, avec une interface plein écran dans le terminal. Il sait lire, écrire, lister et chercher des fichiers, exécuter des commandes shell, ouvrir des fichiers et donner les infos du PC ; par défaut, écrire, exécuter ou ouvrir demande confirmation (sauf règle /auto). Commandes utiles : /help, /new, /effort, /queue, /update ; en réponse directe : auracode "question". Si on te demande ce qu'est AuraCode, qui l'a créé ou ce qu'il sait faire, réponds avec ces informations sans inventer.`;
+const AURACODE_ABOUT = `AuraCode (version ${PKG.version}) est un assistant IA en terminal créé par VTH Group, qui pilote le PC de l'utilisateur. ${AURA_NAME} est l'IA d'AuraCode ; présente-toi toujours comme ${AURA_NAME}, sans nom de modèle technique. AuraCode est propulsé par ${AUTOAI_PRODUCT}, un produit de ${AUTOAI_VENDOR} (aucun compte VTH requis). Il fonctionne sur Windows (.exe) ou avec npm, avec une interface plein écran dans le terminal. Il sait lire, écrire, lister et chercher des fichiers, exécuter des commandes shell, ouvrir des fichiers et donner les infos du PC ; par défaut, écrire, exécuter ou ouvrir demande confirmation (sauf règle /auto). Commandes utiles : /help, /new, /effort, /queue, /update, /skills (plugins à installer et activer ; catalogue sur https://ai.vth-mc.fr/auracode/skills) ; en réponse directe : auracode "question". Si on te demande ce qu'est AuraCode, qui l'a créé ou ce qu'il sait faire, réponds avec ces informations sans inventer.`;
 const autoaiSystemPrompt = (lang) => `${AURA_IDENTITY} ${AURACODE_ABOUT} Tu es un assistant utile et concis. Réponds en ${lang}.`;
 const autoaiModel = (m) => AUTOAI_ALIASES[m] || String(m || "").trim() || AUTOAI_DEFAULT_MODEL;
 const autoaiInfoLines = () => [
@@ -605,6 +605,276 @@ function listSkills(dir) {
   out.sort((a, b) => a.id.localeCompare(b.id));
   return out;
 }
+// ---------- Plugins (compétences) : catalogue en ligne, installation, activation ----------
+// Catalogue hébergé par le site (ai.vth-mc.fr/auracode/skills), avec repli sur le dépôt GitHub.
+const SKILLS_SITE = String(process.env.AURACODE_SKILLS_SITE || "https://ai.vth-mc.fr/auracode/skills").replace(/\/+$/, "");
+const SKILLS_CATALOG_FALLBACK = "https://raw.githubusercontent.com/Grungyyt/auracode/main/site/ia-vthgroup/public/auracode/skills/catalog.json";
+const SKILL_TEXT_MAX = 60000;
+const SKILL_PROMPT_MAX = 6000;
+const SKILL_PROMPT_ONE = 2000;
+const SKILL_CATALOG_MAX = 100;
+function cleanSkillId(v) {
+  const s = String(v == null ? "" : v).trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9_-]{0,39}$/.test(s) ? s : "";
+}
+function normSkillRef(v) {
+  // Référence de plugin active : identifiant propre, ou ancien nom de fichier conservé (majuscules, espaces).
+  const raw = String(v == null ? "" : v).trim().slice(0, 80);
+  if (!raw) return "";
+  const c = cleanSkillId(raw);
+  if (c) return c;
+  return /^[^\\/:*?"<>|\x00-\x1f]+$/.test(raw) ? raw : "";
+}
+function skillsUrlAllowed(u) {
+  // HTTPS obligatoire ; HTTP toléré seulement en local ou sur la même origine que le site configuré.
+  let parsed;
+  try { parsed = new URL(u); } catch { return false; }
+  if (parsed.protocol === "https:") return true;
+  if (parsed.protocol !== "http:") return false;
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "127.0.0.1" || host === "localhost" || host === "::1") return true;
+  try { return new URL(SKILLS_SITE).origin === parsed.origin; } catch { return false; }
+}
+function skillsCatalogParse(body, baseUrl) {
+  // Valide le catalogue JSON et résout l'adresse de chaque plugin par rapport à celle du catalogue.
+  let data = body;
+  if (typeof data === "string") { try { data = JSON.parse(data); } catch { return []; } }
+  const raw = Array.isArray(data) ? data : (data && Array.isArray(data.plugins) ? data.plugins : []);
+  const out = [], seen = new Set();
+  for (const e of raw.slice(0, 200)) {
+    if (!e || typeof e !== "object") continue;
+    const rawId = e.id == null ? "" : String(e.id).trim();
+    let id = "";
+    if (rawId) {
+      id = cleanSkillId(rawId);
+      if (!id) continue; // identifiant fourni mais invalide : entrée refusée
+    } else {
+      const f = String(e.file || "").split(/[\\/]/).pop() || "";
+      id = cleanSkillId(f.replace(/\.(md|markdown)$/i, ""));
+    }
+    if (!id || seen.has(id)) continue;
+    const href = String(e.url || e.file || (id + ".md")).trim();
+    let u;
+    try { u = new URL(href, baseUrl); } catch { continue; }
+    if (!skillsUrlAllowed(u.toString())) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name: String(e.name || id).trim().slice(0, 60) || id,
+      desc: String(e.desc || e.description || "").trim().slice(0, 200),
+      category: String(e.category || "").trim().slice(0, 24),
+      icon: String(e.icon || e.emoji || "").trim().slice(0, 8),
+      author: String(e.author || "").trim().slice(0, 40),
+      version: String(e.version == null ? "" : e.version).trim().slice(0, 16),
+      url: u.toString(),
+    });
+    if (out.length >= SKILL_CATALOG_MAX) break;
+  }
+  return out;
+}
+async function skillsDownload(url, maxChars) {
+  const u = String(url || "").trim();
+  if (!skillsUrlAllowed(u)) throw new Error("Lien refusé : HTTPS requis (HTTP local seulement).");
+  const max = maxChars || SKILL_TEXT_MAX;
+  const r = await fetch(u, {
+    headers: { "User-Agent": "AuraCode", "Cache-Control": "no-cache" },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const cl = Number(r.headers && typeof r.headers.get === "function" ? r.headers.get("content-length") : "");
+  if (Number.isFinite(cl) && cl > max * 4) throw new Error("Fichier trop gros.");
+  let t = "";
+  try {
+    if (r.body && typeof r.body.getReader === "function") {
+      // Lecture en flux avec plafond : le corps n'est jamais chargé en entier sans limite.
+      const reader = r.body.getReader();
+      const chunks = [];
+      let bytes = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > max * 4) { try { await reader.cancel(); } catch { /* ignore */ } throw new Error("Fichier trop gros."); }
+        chunks.push(Buffer.from(value));
+      }
+      t = Buffer.concat(chunks).toString("utf8");
+    } else {
+      t = await r.text();
+    }
+  } catch (e) {
+    if (/trop gros/.test(String(e && e.message))) throw e;
+    throw new Error("Lecture impossible : " + ((e && e.message) || e));
+  }
+  if (t.length > max) throw new Error("Fichier trop gros.");
+  return t.replace(/^\uFEFF/, "");
+}
+async function skillsCatalogFetch() {
+  // Le site fait foi ; si indisponible (404, hors ligne), on lit le catalogue du dépôt GitHub.
+  const sources = [SKILLS_SITE + "/catalog.json", SKILLS_CATALOG_FALLBACK].filter(Boolean);
+  let lastErr = null;
+  for (const src of sources) {
+    try {
+      const url = src + (src.includes("?") ? "&" : "?") + "t=" + Date.now();
+      const text = await skillsDownload(url, 200000);
+      const plugins = skillsCatalogParse(text, url);
+      if (plugins.length) return { plugins, source: src };
+      lastErr = new Error("catalogue vide");
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error("catalogue indisponible");
+}
+function skillWrite(id, text, dir) {
+  // Écrit un plugin (Markdown) de façon atomique, avec validation stricte de l'identifiant.
+  const sid = cleanSkillId(id);
+  if (!sid) throw new Error("Identifiant de plugin invalide.");
+  let t = String(text == null ? "" : text).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trim();
+  if (!t) throw new Error("Plugin vide.");
+  if (/^<(?:!doctype|html|head|body)\b/i.test(t)) throw new Error("Ce lien renvoie une page web, pas un plugin.");
+  if (t.length > SKILL_TEXT_MAX) throw new Error("Plugin trop gros (max " + SKILL_TEXT_MAX + " caractères).");
+  const base = dir || SKILLS_DIR;
+  fs.mkdirSync(base, { recursive: true });
+  const file = path.join(base, sid + ".md");
+  const tmp = file + ".tmp-" + process.pid + "-" + Math.random().toString(36).slice(2, 8);
+  try { fs.writeFileSync(tmp, t + "\n"); fs.renameSync(tmp, file); }
+  catch { try { fs.unlinkSync(tmp); } catch { /* ignore */ } fs.writeFileSync(file, t + "\n"); }
+  const s = skillParse(t);
+  return { id: sid, name: s.name, desc: s.desc, file, text: t };
+}
+function skillsActiveIds() {
+  // Liste ordonnée des plugins actifs (config.skills ; ancien config.skill repris).
+  try {
+    const c = loadJson(CONFIG_FILE, {});
+    const out = [], seen = new Set();
+    const add = (v) => {
+      const ref = normSkillRef(v);
+      if (!ref) return;
+      const k = ref.toLowerCase();
+      if (seen.has(k)) return;
+      seen.add(k);
+      out.push(ref);
+    };
+    if (Array.isArray(c.skills)) c.skills.forEach(add);
+    if (typeof c.skill === "string") add(c.skill);
+    return out;
+  } catch { return []; }
+}
+function skillsSetActive(ids) {
+  const clean = [], seen = new Set();
+  for (const v of ids || []) {
+    const ref = normSkillRef(v);
+    if (!ref) continue;
+    const k = ref.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    clean.push(ref);
+  }
+  const c = loadJson(CONFIG_FILE, {});
+  if (clean.length) c.skills = clean; else delete c.skills;
+  delete c.skill;
+  saveJson(CONFIG_FILE, c);
+  return clean;
+}
+function skillsIsActive(id) {
+  const ref = normSkillRef(id);
+  if (!ref) return false;
+  const k = ref.toLowerCase();
+  return skillsActiveIds().some((x) => x.toLowerCase() === k);
+}
+function skillsActivate(id, on) {
+  // Seul point d'écriture de l'état actif : ajoute ou retire un plugin (comparaison sans casse).
+  const ref = normSkillRef(id);
+  if (!ref) return false;
+  const ids = skillsActiveIds();
+  const k = ref.toLowerCase();
+  const has = ids.some((x) => x.toLowerCase() === k);
+  if (on && !has) skillsSetActive(ids.concat(ref));
+  else if (!on && has) skillsSetActive(ids.filter((x) => x.toLowerCase() !== k));
+  return !!on;
+}
+function skillsFind(query, dir) {
+  // Retrouve un plugin installé par identifiant, nom, ou début d'identifiant unique (sans casse).
+  const q = String(query == null ? "" : query).trim().toLowerCase();
+  if (!q) return null;
+  const all = listSkills(dir);
+  const exact = all.find((s) => s.id.toLowerCase() === q) || all.find((s) => s.name.toLowerCase() === q);
+  if (exact) return exact;
+  const pref = all.filter((s) => s.id.toLowerCase().startsWith(q));
+  return pref.length === 1 ? pref[0] : null;
+}
+function skillsEnabled(dir) {
+  const ids = skillsActiveIds();
+  if (!ids.length) return [];
+  const all = listSkills(dir);
+  const out = [];
+  for (const id of ids) {
+    const k = id.toLowerCase();
+    const hit = all.find((s) => s.id.toLowerCase() === k);
+    if (hit && !out.includes(hit)) out.push(hit);
+  }
+  return out;
+}
+function activeSkillsPrompt(dir) {
+  // Texte injecté dans le prompt système : un bloc par plugin actif, borné au total.
+  try {
+    const hits = skillsEnabled(dir);
+    let out = "";
+    for (const h of hits) {
+      const body = String(h.text || "").trim().slice(0, SKILL_PROMPT_ONE);
+      const block = `\n\n[Plugin AuraCode actif (${h.id}) — ${h.name} :\n${body}]`;
+      if (out.length + block.length > SKILL_PROMPT_MAX) break;
+      out += block;
+    }
+    return out;
+  } catch { return ""; }
+}
+function skillRemove(id, dir) {
+  // Supprime le fichier d'un plugin installé (y compris un ancien nom avec majuscules/espaces) et le désactive.
+  const raw = String(id == null ? "" : id).trim();
+  if (!raw) return false;
+  const base = dir || SKILLS_DIR;
+  let existed = false, actual = raw;
+  try {
+    const hit = listSkills(base).find((s) => s.id.toLowerCase() === raw.toLowerCase());
+    if (hit) {
+      actual = hit.id;
+      fs.unlinkSync(path.join(base, actual + ".md"));
+      existed = true;
+    }
+  } catch { /* ignore */ }
+  if (existed) skillsActivate(actual, false);
+  return existed;
+}
+async function skillsInstall(token, opts = {}) {
+  // Installe un plugin depuis le catalogue (identifiant) ou depuis un lien direct vers un .md.
+  const raw = String(token == null ? "" : token).trim();
+  if (!raw) throw new Error("Identifiant ou lien de plugin manquant.");
+  let url = "", id = "";
+  if (/^https?:\/\//i.test(raw)) {
+    url = raw;
+    let base = "";
+    try { base = decodeURIComponent(new URL(raw).pathname.split("/").filter(Boolean).pop() || ""); } catch { throw new Error("Lien invalide."); }
+    id = cleanSkillId(base.replace(/\.(md|markdown|txt)$/i, ""));
+    if (!id) throw new Error("Lien de plugin invalide (utilise /skills install <id> ou un lien .md).");
+  } else {
+    const cat = await skillsCatalogFetch();
+    const clean = cleanSkillId(raw);
+    const hit = (clean ? cat.plugins.find((p) => p.id === clean) : null) || cat.plugins.find((p) => p.name.toLowerCase() === raw.toLowerCase());
+    if (!hit) throw new Error("Plugin introuvable sur " + SKILLS_SITE + " (" + raw + ").");
+    url = hit.url; id = hit.id;
+  }
+  const text = await skillsDownload(url, SKILL_TEXT_MAX);
+  const s = skillWrite(id, text, opts.dir);
+  if (opts.activate !== false) skillsActivate(id, true);
+  return { ...s, url };
+}
+function openUrl(url) {
+  return new Promise((resolve, reject) => {
+    const u = String(url || "").trim();
+    if (!/^https?:\/\//i.test(u)) return reject(new Error("Lien invalide."));
+    const cmd = process.platform === "win32" ? `start "" "${u}"` : process.platform === "darwin" ? `open "${u}"` : `xdg-open "${u}"`;
+    exec(cmd, { timeout: 15000 }, (e) => (e ? reject(e) : resolve(null)));
+  });
+}
 function sessionSpend(messages) {
   // Même calcul que la barre de statut (ui.js) : total tokens estimés de la conversation.
   let t = 0;
@@ -827,7 +1097,7 @@ async function agentTurn(prompt, key, model, effort, ui, lang = "fr") {
   // le message est stocké tel quel et réaffiché sur le web, sans le protocole).
   const userAsk = prompt;
   const home = os.homedir();
-  const preamble = SYSTEM + (() => { try { const pz = String(loadJson(CONFIG_FILE, {}).persona || "").trim().slice(0, 2000); return pz ? `\n\n[Persona utilisateur : ${pz}]` : ""; } catch { return ""; } })() + (() => { try { const a = auraFile().trim(); return a ? `\n\n[Mémoire projet (AURA.md) :\n${a}]` : ""; } catch { return ""; } })() + (() => { try { const sk = loadJson(CONFIG_FILE, {}).skill; if (!sk) return ""; const hit = listSkills().find((s) => s.id === sk); return hit ? `\n\n[Compétence active (${hit.id}) :\n${String(hit.text).slice(0, 2000)}]` : ""; } catch { return ""; } })() + `\n\n[Contexte PC : OS ${process.platform}, dossier actuel ${process.cwd()}, dossier perso ${home}, Bureau ${path.join(home, "Desktop")}. Accès COMPLET aux fichiers, chemins relatifs et absolus.]`;
+  const preamble = SYSTEM + (() => { try { const pz = String(loadJson(CONFIG_FILE, {}).persona || "").trim().slice(0, 2000); return pz ? `\n\n[Persona utilisateur : ${pz}]` : ""; } catch { return ""; } })() + (() => { try { const a = auraFile().trim(); return a ? `\n\n[Mémoire projet (AURA.md) :\n${a}]` : ""; } catch { return ""; } })() + activeSkillsPrompt() + `\n\n[Contexte PC : OS ${process.platform}, dossier actuel ${process.cwd()}, dossier perso ${home}, Bureau ${path.join(home, "Desktop")}. Accès COMPLET aux fichiers, chemins relatifs et absolus.]`;
   const callChat = async (sid, hist) =>
     api("/api/chat", { message: prompt, session_id: sid, model: autoaiModel(model), effort, lang, history: [{ role: "system", content: preamble }, ...hist] }, key, "POST", ui.signal);
 
