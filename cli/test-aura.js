@@ -636,6 +636,7 @@ group("prompts, identité et AutoAI", () => {
     git(work, ["init", "-b", "main"]);
     git(work, ["config", "user.email", "test@example.com"]);
     git(work, ["config", "user.name", "Test"]);
+    git(work, ["config", "core.autocrlf", "false"]);
     fs.writeFileSync(path.join(work, "a.txt"), "un\n");
     git(work, ["add", "a.txt"]);
     git(work, ["commit", "-m", "premier"]);
@@ -664,6 +665,7 @@ group("prompts, identité et AutoAI", () => {
       execFileSync("git", ["clone", remote, other], { encoding: "utf8", stdio: "pipe", env: genv });
       git(other, ["config", "user.email", "test@example.com"]);
       git(other, ["config", "user.name", "Test"]);
+      git(other, ["config", "core.autocrlf", "false"]);
       fs.writeFileSync(path.join(other, "b.txt"), "deux\n");
       git(other, ["add", "b.txt"]);
       git(other, ["commit", "-m", "deux"]);
@@ -677,7 +679,7 @@ group("prompts, identité et AutoAI", () => {
       const ui2 = makeUi({ confirm: true });
       await agentTurn("Récupère les derniers commits", "sk-test", "aura-1.1", "middle", ui2);
       t.eq(ui2.tools[0].name, "git_pull");
-      t.eq(fs.readFileSync(path.join(work, "b.txt"), "utf8"), "deux\n", "fichier récupéré par Aura");
+      t.eq(fs.readFileSync(path.join(work, "b.txt"), "utf8").replace(/\r\n/g, "\n"), "deux\n", "fichier récupéré par Aura");
       t.eq(ui2.answers[0], "Le dépôt est à jour.");
     } finally { process.chdir(prev); }
   });
@@ -1240,6 +1242,7 @@ group("outils locaux et confirmations", () => {
     git(work, ["init", "-b", "main"]);
     git(work, ["config", "user.email", "test@example.com"]);
     git(work, ["config", "user.name", "Test"]);
+    git(work, ["config", "core.autocrlf", "false"]);
     fs.writeFileSync(path.join(work, "a.txt"), "un\n");
     git(work, ["add", "a.txt"]);
     git(work, ["commit", "-m", "premier"]);
@@ -1264,6 +1267,7 @@ group("outils locaux et confirmations", () => {
       execFileSync("git", ["clone", remote, other], { encoding: "utf8", stdio: "pipe", env: genv });
       git(other, ["config", "user.email", "test@example.com"]);
       git(other, ["config", "user.name", "Test"]);
+      git(other, ["config", "core.autocrlf", "false"]);
       fs.writeFileSync(path.join(other, "b.txt"), "deux\n");
       git(other, ["add", "b.txt"]);
       git(other, ["commit", "-m", "deux"]);
@@ -1272,7 +1276,7 @@ group("outils locaux et confirmations", () => {
       const pulled = await TOOLS.git_pull.run({}, pullUi);
       t.includes(pulled, "git pull OK");
       t.eq(pullUi.confirms[0].q, "Récupérer et intégrer les commits distants (git pull) ?");
-      t.eq(fs.readFileSync(path.join(work, "b.txt"), "utf8"), "deux\n", "le fichier du dépôt distant est récupéré");
+      t.eq(fs.readFileSync(path.join(work, "b.txt"), "utf8").replace(/\r\n/g, "\n"), "deux\n", "le fichier du dépôt distant est récupéré");
       fs.writeFileSync(path.join(work, "a.txt"), "modifié\n");
       const again = await TOOLS.git_push.run({}, makeUi({ confirm: true }));
       t.includes(again, "git push OK vers origin/main");
@@ -1301,7 +1305,7 @@ group("outils locaux et confirmations", () => {
       git(work, ["checkout", "-b", "solo", "origin/main"]);
       const remoteOnly = await TOOLS.git_pull.run({ remote: "origin" }, makeUi({ confirm: true }));
       t.includes(remoteOnly, "git pull OK");
-      t.eq(fs.readFileSync(path.join(work, "e.txt"), "utf8"), "cinq\n", "pull avec seulement remote récupère la branche courante");
+      t.eq(fs.readFileSync(path.join(work, "e.txt"), "utf8").replace(/\r\n/g, "\n"), "cinq\n", "pull avec seulement remote récupère la branche courante");
     } finally { process.chdir(prev); }
   });
 
