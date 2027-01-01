@@ -395,6 +395,39 @@ function localConversationClear(sid) {
     return true;
   } catch { return false; }
 }
+// Supprime définitivement une conversation : affichage, mémoire IA et liaisons de dossier.
+function localConversationDelete(sid) {
+  const id = String(sid || "").trim();
+  if (!id) return false;
+  let removed = false;
+  try {
+    const all = conversationStore();
+    if (Object.prototype.hasOwnProperty.call(all, id)) {
+      delete all[id];
+      saveJson(CONVERSATIONS_FILE, all);
+      removed = true;
+    }
+  } catch { /* ignore */ }
+  try {
+    const chats = loadJson(CHAT_HISTORY_FILE, {});
+    if (chats && typeof chats === "object" && !Array.isArray(chats) && Object.prototype.hasOwnProperty.call(chats, id)) {
+      delete chats[id];
+      saveJson(CHAT_HISTORY_FILE, chats);
+      removed = true;
+    }
+  } catch { /* ignore */ }
+  try {
+    const m = loadJson(SESSIONS_FILE, {});
+    if (m && typeof m === "object" && !Array.isArray(m)) {
+      let changed = false;
+      for (const cwd of Object.keys(m)) {
+        if (m[cwd] === id) { delete m[cwd]; changed = true; }
+      }
+      if (changed) { saveJson(SESSIONS_FILE, m); removed = true; }
+    }
+  } catch { /* ignore */ }
+  return removed;
+}
 function localSessions() {
   const map = sessionFile();
   const chatsRaw = loadJson(CHAT_HISTORY_FILE, {});

@@ -420,6 +420,9 @@ async function runTUI(state, updateAvailable, opts = {}) {
           screen.sys("Usage : /queue [clear]");
           return;
         }
+        case "delete":
+          await screen.handleDeleteCommand(arg);
+          return;
         case "new":
           try {
             const id = await newSession(state.key, state.model);
@@ -2417,7 +2420,7 @@ async function main() {
   }
   if (args.includes("--version") || args.includes("-v")) { console.log(`${PKG.version} (build ${buildId()})`); return; }
   if (args.includes("--help") || args.includes("-h")) {
-    console.log(`AuraCode v${PKG.version} — propulsé par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR})\n\nUsage:\n  auracode              Démarre l'assistant (intro + chat)\n  auracode setup          Écran d'installation pastel (effort)\n  auracode login          Vérifie AutoAI (sans connexion VTH)\n  auracode logout         Indique comment changer de clé AutoAI\n  auracode new            Nouvelle conversation\n  auracode update         Met à jour le .exe (Windows)\n  auracode uninstall      Désinstalle (confirmation, données effacées)\n  auracode --cowork <id>  Rejoint un Cowork (lien valable 15 min max)\n  auracode --effort X     Effort (low, middle, high, xhigh)\n  auracode "question"       Réponse unique sans ouvrir l'interface\n  auracode -p "question" [--output-format=json]  Réponse directe scriptable (pipe/CI)\n  Plein écran : F2 = API actuelle • /new /effort /lang /sessions /conv /resume /retry /bash /read /run /write /mkdir /touch /init /rewind /cost /skills /cowork /auto /permissions /reach /doctor /stats /quota /image /copy /export /theme /update /queue /clear /help (/tape /help pour tout voir, !cmd = shell direct, Ctrl+O = switch conv)\n`);
+    console.log(`AuraCode v${PKG.version} — propulsé par ${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR})\n\nUsage:\n  auracode              Démarre l'assistant (intro + chat)\n  auracode setup          Écran d'installation pastel (effort)\n  auracode login          Vérifie AutoAI (sans connexion VTH)\n  auracode logout         Indique comment changer de clé AutoAI\n  auracode new            Nouvelle conversation\n  auracode update         Met à jour le .exe (Windows)\n  auracode uninstall      Désinstalle (confirmation, données effacées)\n  auracode --cowork <id>  Rejoint un Cowork (lien valable 15 min max)\n  auracode --effort X     Effort (low, middle, high, xhigh)\n  auracode "question"       Réponse unique sans ouvrir l'interface\n  auracode -p "question" [--output-format=json]  Réponse directe scriptable (pipe/CI)\n  Plein écran : F2 = API actuelle • /new /delete /effort /lang /sessions /conv /resume /retry /bash /read /run /write /mkdir /touch /init /rewind /cost /skills /cowork /auto /permissions /reach /doctor /stats /quota /image /copy /export /theme /update /queue /clear /help (/tape /help pour tout voir, !cmd = shell direct, Ctrl+O = switch conv)\n`);
     return;
   }
   if (coworkJoinId) {

@@ -333,6 +333,7 @@ async function cmdSetup() {
 // ---------- Commandes slash (avec autocomplétion) ----------
 const COMMANDS = [
   { name: "/new", desc: "Nouvelle conv" },
+  { name: "/delete", desc: "Supprimer une conversation : /delete [n|id]" },
   { name: "/effort", desc: "Voir / changer l'effort", values: ["low", "middle", "high", "xhigh"] },
   { name: "/lang", desc: "Langue des réponses", values: ["fr", "en"] },
   { name: "/theme", desc: "Thème de couleur", values: ["pastel", "sunset", "ocean", "mono", "opencode"] },
@@ -1043,25 +1044,28 @@ class Screen {
     this.render();
   }
 
+  // Liste des conversations locales (la plus récente en premier).
+  async loadSessionList() {
+    const d = await api("/api/sessions", null, this.state.key, "GET");
+    return d && Array.isArray(d.sessions) ? d.sessions.slice().reverse() : [];
+  }
+
+  sessionItems(list) {
+    const cur = getSessionId();
+    return (Array.isArray(list) ? list : []).map((s) => {
+      const id = String(s.session_id || "");
+      const n = Math.max(0, Number(s.messages_used) || 0);
+      return { label: `${id === cur ? "● " : "  "}${this.sessionTitle(s, 26)} — ${id.slice(0, 8)} • ${n} msg${n > 1 ? "s" : ""}`, value: id };
+    });
+  }
+
   // Liste des conversations locales (la plus récente en premier) : ↑↓ + Entrée
   // change de chat, la frappe filtre par titre ou par identifiant.
   async openSessionsPicker() {
-    let all = [];
-    try {
-      const d = await api("/api/sessions", null, this.state.key, "GET");
-      all = d && Array.isArray(d.sessions) ? d.sessions : [];
-    } catch (e) { this.sys("Erreur : " + e.message); return; }
-    const list = all.slice().reverse();
+    let list = [];
+    try { list = await this.loadSessionList(); } catch (e) { this.sys("Erreur : " + e.message); return; }
     if (!list.length) { this.sys("Aucune conversation. Tape /new pour commencer."); return; }
-    const cur = getSessionId();
-    const cleanTitle = (v) => String(v || "conversation").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim() || "conversation";
-    const cut = (v, max) => { const chars = Array.from(v); return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : v; };
-    const items = list.map((s) => {
-      const id = String(s.session_id || "");
-      const short = cut(cleanTitle(s.title), 26);
-      const n = Math.max(0, Number(s.messages_used) || 0);
-      return { label: `${id === cur ? "● " : "  "}${short} — ${id.slice(0, 8)} • ${n} msg${n > 1 ? "s" : ""}`, value: id };
-    });
+    const items = this.sessionItems(list);
     items.push({ label: "＋ Nouvelle conversation", value: "__new" });
     this.openModal("Conversations — Entrée ouvrir", items, async (v) => {
       if (!v) { this.render(); return; }
@@ -1073,12 +1077,96 @@ class Screen {
           this.sys("Nouvelle conversation : " + String(id).slice(0, 8));
         } else {
           const { found, restored } = this.applySession(v, list);
-          this.sys(`Conversation : ${String(v).slice(0, 8)}${found && found.title ? " • " + cut(cleanTitle(found.title), 40) : ""}${restored.length ? ` • ${restored.length} messages` : ""}`);
+          this.sys(`Conversation : ${String(v).slice(0, 8)}${found && found.title ? " • " + this.sessionTitle(found, 40) : ""}${restored.length ? ` • ${restored.length} messages` : ""}`);
         }
         await this.refreshQuota();
         this.render();
       } catch (e) { this.sys("Erreur : " + e.message); }
     }, true);
+  }
+
+  // Titre d'une conversation sans contrôle terminal, borné pour l'affichage.
+  sessionTitle(s, max = 40) {
+    const clean = String((s && s.title) || "conversation").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim() || "conversation";
+    const chars = Array.from(clean);
+    return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : clean;
+  }
+
+  // Supprime une conversation du PC. Si c'est celle affichée, ouvre une conversation neuve.
+  async deleteConversation(sid) {
+    const id = String(sid || "").trim();
+    if (!id) return false;
+    const wasCurrent = getSessionId() === id;
+    if (!localConversationDelete(id)) {
+      let stillListed = false;
+      try { stillListed = localSessions().some((s) => s && s.session_id === id); } catch { /* ignore */ }
+      this.sys(stillListed ? `Suppression impossible : ${id.slice(0, 8)} (écriture refusée)` : `Conversation introuvable : ${id.slice(0, 8)}`);
+      this.render();
+      return false;
+    }
+    this.sessionsCache = (this.sessionsCache || []).filter((s) => !s || s.session_id !== id);
+    if (wasCurrent) {
+      try {
+        const nid = await newSession(this.state.key, this.state.model);
+        this.resetConversationView();
+        this.sys(`Conversation supprimée. Nouvelle conversation : ${String(nid).slice(0, 8)}`);
+        await this.refreshQuota();
+      } catch (e) {
+        this.resetConversationView();
+        this.sys("Conversation supprimée. Nouvelle session impossible : " + e.message);
+      }
+    } else {
+      this.sys(`Conversation supprimée : ${id.slice(0, 8)}`);
+    }
+    this.render();
+    return true;
+  }
+
+  // Demande confirmation puis supprime la conversation choisie.
+  async confirmDeleteSession(s) {
+    if (!s || !s.session_id) return false;
+    const id = String(s.session_id);
+    const ok = await this.confirm(`Supprimer définitivement « ${this.sessionTitle(s)} » (${id.slice(0, 8)}) ?`);
+    if (!ok) { this.sys("Suppression annulée."); this.render(); return false; }
+    return this.deleteConversation(id);
+  }
+
+  async openDeletePicker() {
+    let list = [];
+    try { list = await this.loadSessionList(); } catch (e) { this.sys("Erreur : " + e.message); return; }
+    if (!list.length) { this.sys("Aucune conversation à supprimer."); this.render(); return; }
+    this.openModal("Supprimer une conversation — Entrée choisir", this.sessionItems(list), async (v) => {
+      if (!v) { this.render(); return; }
+      const s = list.find((x) => String(x.session_id) === v);
+      if (s) await this.confirmDeleteSession(s);
+      else this.render();
+    }, true);
+  }
+
+  // /delete [n|id] : n = 1 pour la plus récente ; id complet ou début non ambigu.
+  async handleDeleteCommand(rawArg) {
+    const arg = String(rawArg || "").trim();
+    if (!arg) { await this.openDeletePicker(); return; }
+    let ordered = [];
+    try { ordered = await this.loadSessionList(); } catch (e) { this.sys("Erreur : " + e.message); return; }
+    if (!ordered.length) { this.sys("Aucune conversation à supprimer."); this.render(); return; }
+    let target = null;
+    if (/^\d+$/.test(arg)) {
+      const n = parseInt(arg, 10);
+      if (n < 1 || n > ordered.length) { this.sys(`Numéro hors plage (1 = plus récente, max ${ordered.length}).`); this.render(); return; }
+      target = ordered[n - 1];
+    } else {
+      const key = arg.toLowerCase();
+      const exact = ordered.find((s) => String(s.session_id || "").toLowerCase() === key);
+      if (exact) target = exact;
+      else {
+        const hits = ordered.filter((s) => String(s.session_id || "").toLowerCase().startsWith(key));
+        if (hits.length === 1) target = hits[0];
+        else if (hits.length > 1) { this.sys(`Préfixe ambigu (${hits.length} conversations) : précise l'identifiant.`); this.render(); return; }
+      }
+    }
+    if (!target) { this.sys(`Conversation introuvable : ${arg} (/delete pour voir la liste)`); this.render(); return; }
+    await this.confirmDeleteSession(target);
   }
 
   sidebarRows(h) {

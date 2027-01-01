@@ -64,7 +64,7 @@ const EXPORTS = [
   "parseSkillArgs", "handleSkillsCommand",
   "denyHit", "DENY_MSG", "formatAdminStats", "sandboxSpawnArgs", "unavailableText", "auraFile",
   "checkUpdate", "selfUpdate", "localChatLoad", "localChatSave", "localChatClear", "TOOLS",
-  "getSessionId", "setSessionId", "localSessions", "localConversationLoad", "localConversationSave", "localConversationClear", "CONVERSATIONS_FILE",
+  "getSessionId", "setSessionId", "localSessions", "localConversationLoad", "localConversationSave", "localConversationClear", "localConversationDelete", "CONVERSATIONS_FILE",
   "cmpVer", "stripAnsi", "wrapText", "wrapRows", "mdInline", "truncVis", "vbar", "calcExpr", "parseDur",
   "exportTxt", "exportHtml", "findMatches", "fmtSize", "loadJson", "saveJson",
   "notifClean", "extractQuestion", "replyAsksQuestion", "notifTerminalSeq", "notifCommand", "sendNotification", "notifyTaskDone", "notifyTurnEnd", "notifyQuestion",
@@ -98,7 +98,7 @@ const {
   parseSkillArgs, handleSkillsCommand,
   denyHit, DENY_MSG, formatAdminStats, sandboxSpawnArgs, unavailableText, auraFile,
   checkUpdate, selfUpdate, localChatLoad, localChatSave, localChatClear, TOOLS,
-  getSessionId, setSessionId, localSessions, localConversationLoad, localConversationSave, localConversationClear, CONVERSATIONS_FILE,
+  getSessionId, setSessionId, localSessions, localConversationLoad, localConversationSave, localConversationClear, localConversationDelete, CONVERSATIONS_FILE,
   cmpVer, stripAnsi, wrapText, wrapRows, mdInline, truncVis, vbar, calcExpr, parseDur,
   exportTxt, exportHtml, findMatches, fmtSize, loadJson, saveJson,
   notifClean, extractQuestion, replyAsksQuestion, notifTerminalSeq, notifCommand, sendNotification, notifyTaskDone, notifyTurnEnd, notifyQuestion,
@@ -2208,6 +2208,29 @@ group("notifications", () => {
 // =====================================================================
 group("conversations locales", () => {
   const CONV = CONVERSATIONS_FILE;
+  const CHAT_FILE = path.join(HOME, "chat-history.json");
+  const SESS_FILE = path.join(HOME, "sessions.json");
+  const waitUntil = async (cond, ms = 1000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (cond()) return true;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    return !!cond();
+  };
+  const preserveAll = async (fn) => {
+    const files = [CONV, CHAT_FILE, SESS_FILE];
+    const saved = files.map((f) => ({ f, had: fs.existsSync(f), prev: fs.existsSync(f) ? fs.readFileSync(f) : null }));
+    try { return await fn(); }
+    finally {
+      for (const s of saved) {
+        try {
+          if (s.had) fs.writeFileSync(s.f, s.prev);
+          else if (fs.existsSync(s.f)) fs.unlinkSync(s.f);
+        } catch { /* ignore */ }
+      }
+    }
+  };
   const preserve = async (fn) => {
     const had = fs.existsSync(CONV);
     const prev = had ? fs.readFileSync(CONV) : null;
@@ -2444,6 +2467,162 @@ group("conversations locales", () => {
       } finally {
         if (prevSess == null) { try { fs.unlinkSync(sessFile); } catch { /* ignore */ } } else fs.writeFileSync(sessFile, prevSess);
       }
+    });
+  });
+
+  test("/delete : localConversationDelete efface la conversation, la mémoire IA et les liaisons", async (t) => {
+    await preserveAll(() => {
+      const convA = "del-store-a-" + Date.now();
+      const convB = "del-store-b-" + Date.now();
+      saveJson(CONV, {});
+      saveJson(CHAT_FILE, {});
+      saveJson(SESS_FILE, {});
+      localConversationSave(convA, [{ role: "user", text: "A garder" }, { role: "assistant", text: "A", full: "A" }]);
+      localConversationSave(convB, [{ role: "user", text: "B à supprimer" }, { role: "assistant", text: "B", full: "B" }]);
+      localChatSave(convA, [{ role: "user", content: "mémoire A" }]);
+      localChatSave(convB, [{ role: "user", content: "mémoire B" }]);
+      saveJson(SESS_FILE, { "/dossier/a": convA, "/dossier/b": convB, "/dossier/c": convB });
+      t.eq(localConversationDelete(convB), true, "suppression signalée");
+      t.deepEq(localConversationLoad(convB), [], "conversation retirée du stockage");
+      t.deepEq(localChatLoad(convB), [], "mémoire IA retirée");
+      t.ok(!Object.prototype.hasOwnProperty.call(loadJson(CONV, {}), convB), "absente de conversations.json");
+      t.ok(!Object.prototype.hasOwnProperty.call(loadJson(CHAT_FILE, {}), convB), "absente de chat-history.json");
+      t.deepEq(loadJson(SESS_FILE, {}), { "/dossier/a": convA }, "plus aucun dossier lié à la conversation supprimée");
+      t.eq(localConversationLoad(convA).length, 2, "autre conversation intacte");
+      t.eq(localChatLoad(convA).length, 1, "mémoire IA de l'autre conversation intacte");
+      t.ok(localSessions().some((s) => s.session_id === convA), "A reste listée");
+      t.ok(!localSessions().some((s) => s.session_id === convB), "B n'est plus listée");
+      t.eq(localConversationDelete(convB), false, "déjà supprimée");
+      t.eq(localConversationDelete(""), false, "identifiant vide refusé");
+      t.eq(localConversationDelete("conv-inconnue"), false, "conversation inconnue");
+      t.eq(localConversationDelete(convA), true, "dernière conversation supprimable");
+      t.deepEq(loadJson(SESS_FILE, {}), {}, "liaison restante retirée");
+    });
+  });
+
+  test("/delete : la modale liste les conversations et supprime après confirmation", async (t) => {
+    await preserveAll(async () => {
+      const sidA = "del-pick-a-" + Date.now();
+      const sidB = "del-pick-b-" + Date.now();
+      saveJson(CONV, {});
+      saveJson(CHAT_FILE, {});
+      saveJson(SESS_FILE, {});
+      localConversationSave(sidA, [{ role: "user", text: "question A" }, { role: "assistant", text: "réponse A", full: "réponse A" }]);
+      localConversationSave(sidB, [{ role: "user", text: "question B" }, { role: "assistant", text: "réponse B", full: "réponse B" }]);
+      setSessionId(sidA);
+      t.includes(COMMANDS.map((c) => c.name), "/delete", "commande /delete déclarée");
+      const s = makeScreen(t, { cols: 100, rows: 30 });
+      let persisted = 0;
+      s.persist = () => { persisted++; };
+      await t.captureStdout(() => s.openDeletePicker());
+      t.ok(s.modal, "modale ouverte");
+      t.includes(s.modal.title, "Supprimer");
+      let items = s.modalItems();
+      t.eq(items.length, 2, "une entrée par conversation, sans « Nouvelle conversation »");
+      t.eq(items[0].value, sidB, "la plus récente en premier");
+      t.ok(items.find((it) => it.value === sidA).label.startsWith("● "), "conversation active marquée");
+      t.ok(!items.some((it) => it.value === "__new"), "pas de choix Nouvelle conversation");
+      await t.captureStdout(() => s.handleKey("", { name: "escape" }));
+      t.eq(s.modal, null, "Échap ferme la modale");
+      t.eq(localConversationLoad(sidB).length, 2, "Échap ne supprime rien");
+      await t.captureStdout(() => s.openDeletePicker());
+      items = s.modalItems();
+      s.modal.sel = items.findIndex((it) => it.value === sidB);
+      await t.captureStdout(async () => {
+        s.handleKey("", { name: "return" });
+        await waitUntil(() => !!s.confirmState);
+      });
+      t.ok(s.confirmState, "confirmation demandée");
+      t.includes(s.confirmState.q, "question B");
+      t.eq(s.modal, null, "modale fermée pendant la confirmation");
+      await t.captureStdout(async () => {
+        s.handleKey("n", { name: "n" });
+        await waitUntil(() => !s.confirmState && s.messages.some((m) => m.role === "system" && m.text.includes("annulée")));
+      });
+      t.eq(s.confirmState, null);
+      t.eq(localConversationLoad(sidB).length, 2, "refus : conversation conservée");
+      t.ok(s.messages.some((m) => m.role === "system" && m.text.includes("annulée")), "annulation annoncée");
+      t.eq(getSessionId(), sidA, "conversation active inchangée");
+      await t.captureStdout(() => s.openDeletePicker());
+      items = s.modalItems();
+      s.modal.sel = items.findIndex((it) => it.value === sidB);
+      await t.captureStdout(async () => {
+        s.handleKey("", { name: "return" });
+        await waitUntil(() => !!s.confirmState);
+      });
+      t.ok(s.confirmState, "confirmation demandée avant suppression");
+      await t.captureStdout(async () => {
+        s.handleKey("o", { name: "o" });
+        await waitUntil(() => !s.confirmState && localConversationLoad(sidB).length === 0 && s.messages.some((m) => m.role === "system" && m.text.includes("Conversation supprimée")));
+      });
+      t.eq(s.confirmState, null);
+      t.deepEq(localConversationLoad(sidB), [], "conversation B supprimée");
+      t.eq(localConversationLoad(sidA).length, 2, "conversation A conservée");
+      t.ok(!localSessions().some((x) => x.session_id === sidB), "B retirée de la liste");
+      t.ok(localSessions().some((x) => x.session_id === sidA), "A reste listée");
+      t.eq(getSessionId(), sidA, "on reste sur la conversation active");
+      t.eq(persisted, 0, "supprimer une autre conversation ne réécrit pas la conversation active");
+      t.ok(s.messages.some((m) => m.role === "system" && m.text.includes("Conversation supprimée")), "confirmation affichée");
+    });
+  });
+
+  test("/delete : numéro, préfixe, ambiguïté et suppression de la conversation affichée", async (t) => {
+    await preserveAll(async () => {
+      const stamp = Date.now();
+      const sidOld = "del-num-old-" + stamp;
+      const sidCur = "del-num-cur-" + stamp;
+      const sidSame1 = "delsame-aa-" + stamp;
+      const sidSame2 = "delsame-bb-" + stamp;
+      saveJson(CHAT_FILE, {});
+      saveJson(SESS_FILE, {});
+      saveJson(CONV, {
+        [sidOld]: { id: sidOld, title: "Ancienne", model: null, updatedAt: 100, cwd: "/x", messages: [{ role: "user", text: "old" }] },
+        [sidSame1]: { id: sidSame1, title: "Même 1", model: null, updatedAt: 200, cwd: "/x", messages: [{ role: "user", text: "s1" }] },
+        [sidSame2]: { id: sidSame2, title: "Même 2", model: null, updatedAt: 300, cwd: "/x", messages: [{ role: "user", text: "s2" }] },
+        [sidCur]: { id: sidCur, title: "Courante", model: null, updatedAt: 400, cwd: "/x", messages: [{ role: "user", text: "cur" }, { role: "assistant", text: "ok", full: "ok" }] },
+      });
+      setSessionId(sidCur);
+      const s = makeScreen(t, { cols: 100, rows: 30 });
+      await t.captureStdout(() => s.handleDeleteCommand("99"));
+      t.ok(s.messages.some((m) => m.role === "system" && m.text.includes("Numéro hors plage")), "numéro hors plage refusé");
+      await t.captureStdout(() => s.handleDeleteCommand("inconnu-xyz"));
+      t.ok(s.messages.some((m) => m.role === "system" && m.text.includes("introuvable")), "identifiant inconnu refusé");
+      await t.captureStdout(() => s.handleDeleteCommand("delsame"));
+      t.ok(s.messages.some((m) => m.role === "system" && m.text.includes("Préfixe ambigu")), "préfixe ambigu refusé");
+      t.eq(localConversationLoad(sidSame1).length, 1, "préfixe ambigu : rien supprimé");
+      t.eq(s.confirmState, null, "aucune confirmation pour un préfixe ambigu");
+      await t.captureStdout(async () => {
+        s.handleDeleteCommand("delsame-aa");
+        await waitUntil(() => !!s.confirmState);
+      });
+      t.ok(s.confirmState, "confirmation demandée pour un préfixe unique");
+      t.includes(s.confirmState.q, "Même 1");
+      await t.captureStdout(async () => {
+        s.handleKey("o", { name: "o" });
+        await waitUntil(() => !s.confirmState && localConversationLoad(sidSame1).length === 0 && s.messages.some((m) => m.role === "system" && m.text.includes("Conversation supprimée")));
+      });
+      t.deepEq(localConversationLoad(sidSame1), [], "conversation ciblée par préfixe supprimée");
+      t.eq(localConversationLoad(sidSame2).length, 1, "conversation proche conservée");
+      t.eq(getSessionId(), sidCur, "conversation affichée inchangée");
+      await t.captureStdout(async () => {
+        s.handleDeleteCommand("1");
+        await waitUntil(() => !!s.confirmState);
+      });
+      t.ok(s.confirmState, "confirmation demandée avant de supprimer la conversation affichée");
+      t.includes(s.confirmState.q, "Courante");
+      await t.captureStdout(async () => {
+        s.handleKey("o", { name: "o" });
+        await waitUntil(() => !s.confirmState && getSessionId() !== sidCur && s.messages.some((m) => m.role === "system" && m.text.includes("Nouvelle conversation")));
+      });
+      const after = getSessionId();
+      t.ok(after && after !== sidCur, "nouvelle conversation ouverte après suppression de l'active");
+      t.deepEq(localConversationLoad(sidCur), [], "ancienne conversation supprimée");
+      t.ok(!localSessions().some((x) => x.session_id === sidCur), "ancienne conversation absente de la liste");
+      t.ok(localSessions().some((x) => x.session_id === after), "nouvelle conversation active listée");
+      t.eq(s.messages.filter((m) => m.role !== "system").length, 0, "écran vidé");
+      t.ok(s.messages.some((m) => m.role === "system" && m.text.includes("Nouvelle conversation")), "nouvelle session annoncée");
+      t.eq(s.lastPrompt, null, "pas de /retry hérité");
+      t.eq(s.confirmState, null);
     });
   });
 });

@@ -36,7 +36,7 @@ auracode "ma question"    # réponse unique, sans interface
 auracode setup            # assistant d'installation pastel
 ```
 
-Dans l'interface : `/new` `/effort` `/quota` `/image` `/copy` `/export` `/theme` `/queue` `/clear` `/help` — tape `/` pour les suggestions. La molette ou `PgUp/PgDn` remonte le chat. Pendant qu'Aura travaille, écris tes messages : `Entrée` les ajoute à la file d'attente (`/queue` pour voir, `/queue clear` pour vider). Un clic sur un lien ou un chemin de fichier existant l'ouvre dans le navigateur ou le programme par défaut (ils sont soulignés dans les messages). L'IA s'appelle **Aura** ; aucun nom de modèle n'est affiché.
+Dans l'interface : `/new` `/delete` `/effort` `/quota` `/image` `/copy` `/export` `/theme` `/queue` `/clear` `/help` — tape `/` pour les suggestions. La molette ou `PgUp/PgDn` remonte le chat. Pendant qu'Aura travaille, écris tes messages : `Entrée` les ajoute à la file d'attente (`/queue` pour voir, `/queue clear` pour vider). Un clic sur un lien ou un chemin de fichier existant l'ouvre dans le navigateur ou le programme par défaut (ils sont soulignés dans les messages). L'IA s'appelle **Aura** ; aucun nom de modèle n'est affiché.
 
 **F2** affiche l'API actuelle : **AutoAI** (raison : VTH AI est down). AutoAI est un produit de VTH AI.
 
@@ -54,7 +54,7 @@ Du 31 décembre 2026 au 7 janvier 2027, AuraCode affiche des feux d'artifice au 
 
 ## Conversations sauvegardées
 
-Les conversations sont enregistrées sur ton PC dans `~/.auracode/conversations.json`. Quand tu relances `auracode` dans le même dossier, Aura reprend la dernière conversation avec ses messages. `/sessions` (ou `/conv`, ou Ctrl+O) ouvre la liste des conversations : choisis avec ↑↓, tape un mot pour filtrer, puis Entrée ouvre la conversation ou en crée une nouvelle. `/sessions panel` affiche le panneau latéral (Alt+n pour changer). `/resume [n]` reprend directement la n-ième conversation. `/new` démarre une conversation vide et `/clear` efface l'écran et la mémoire locale de la conversation affichée. Les 40 dernières conversations sont conservées.
+Les conversations sont enregistrées sur ton PC dans `~/.auracode/conversations.json`. Quand tu relances `auracode` dans le même dossier, Aura reprend la dernière conversation avec ses messages. `/sessions` (ou `/conv`, ou Ctrl+O) ouvre la liste des conversations : choisis avec ↑↓, tape un mot pour filtrer, puis Entrée ouvre la conversation ou en crée une nouvelle. `/sessions panel` affiche le panneau latéral (Alt+n pour changer). `/resume [n]` reprend directement la n-ième conversation. `/new` démarre une conversation vide et `/clear` efface l'écran et la mémoire locale de la conversation affichée. `/delete` ouvre la liste des conversations à supprimer : choisis avec ↑↓, tape un mot pour filtrer, puis Entrée et confirme avec `o`. `/delete <n>` (1 = la plus récente) ou `/delete <début de l'identifiant>` supprime directement la conversation après confirmation. Si tu supprimes la conversation affichée, une nouvelle conversation vide s'ouvre. Les 40 dernières conversations sont conservées.
 
 ## Cowork (`/cowork`)
 
