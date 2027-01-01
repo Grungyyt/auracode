@@ -533,7 +533,16 @@ function loadJson(p, fallback) {
 }
 function saveJson(p, obj) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, JSON.stringify(obj, null, 2));
+  const data = JSON.stringify(obj, null, 2);
+  // Écriture atomique : fichier temporaire puis renommage (évite un JSON coupé en deux).
+  const tmp = p + ".tmp-" + process.pid + "-" + Math.random().toString(36).slice(2, 8);
+  try {
+    fs.writeFileSync(tmp, data);
+    fs.renameSync(tmp, p);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    fs.writeFileSync(p, data);
+  }
 }
 function getInstallDir() {
   if (process.platform === "win32") {

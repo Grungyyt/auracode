@@ -7,6 +7,19 @@ async function runTUI(state, updateAvailable) {
     process.exit(1);
   }
   const screen = new Screen(state, updateAvailable);
+  // Sauvegarde locale des conversations : reprise après fermeture de l'application.
+  const saveConversation = () => {
+    try {
+      const sid = getSessionId();
+      if (sid) localConversationSave(sid, screen.messages, { model: state.model, cwd: process.cwd() });
+    } catch { /* ignore */ }
+  };
+  screen.persist = saveConversation;
+  let restoredCount = 0;
+  try {
+    const sid0 = getSessionId();
+    if (sid0) restoredCount = screen.loadConversationHistory(sid0).length;
+  } catch { /* ignore */ }
   discordConnect();
   const saveRules = () => {
     try {
@@ -65,7 +78,12 @@ async function runTUI(state, updateAvailable) {
           screen.sys("Commandes :");
           COMMANDS.forEach((c) => screen.sys(`  ${c.name} — ${c.desc}`));
           return;
-        case "clear": screen.messages = []; screen.render(); return;
+        case "clear":
+          localConversationClear(getSessionId());
+          localChatClear(getSessionId());
+          screen.resetConversationView();
+          screen.render();
+          return;
         case "queue": {
           const ql = screen.queue || [];
           if (!arg) {
@@ -88,6 +106,7 @@ async function runTUI(state, updateAvailable) {
         case "new":
           try {
             const id = await newSession(state.key, state.model);
+            screen.resetConversationView();
             screen.sys("Nouvelle conversation : " + id);
             await screen.refreshQuota();
             screen.render();
@@ -230,6 +249,7 @@ async function runTUI(state, updateAvailable) {
           for (let i = screen.messages.length - 1; i >= 0; i--) {
             if (screen.messages[i].role === "assistant") { screen.messages.splice(i, 1); break; }
           }
+          saveConversation();
           line = screen.lastPrompt;
           skipPush = true;
           break;
@@ -260,11 +280,13 @@ async function runTUI(state, updateAvailable) {
             screen.busy = false;
             await screen.refreshQuota();
             screen.render();
+            saveConversation();
             return;
           }
           screen.messages.splice(0, screen.messages.length - n);
           screen.sys(`Historique compacté : ${n} derniers blocs.`);
           screen.render();
+          saveConversation();
           return;
         }
         case "stats": {
@@ -1125,8 +1147,9 @@ async function runTUI(state, updateAvailable) {
           try {
             setSessionId(s.session_id);
             if (s.model) { state.model = s.model; saveCfg(); }
+            const restored = screen.loadConversationHistory(s.session_id);
             await screen.refreshQuota();
-            screen.sys(`Reprise : ${String(s.session_id).slice(0, 8)}${s.title ? " • " + String(s.title).slice(0, 40) : ""}`);
+            screen.sys(`Reprise : ${String(s.session_id).slice(0, 8)}${s.title ? " • " + String(s.title).slice(0, 40) : ""}${restored.length ? ` (${restored.length} messages)` : ""}`);
             screen.render();
           } catch (e) { screen.sys("Erreur : " + e.message); }
           return;
@@ -1794,23 +1817,25 @@ async function runTUI(state, updateAvailable) {
           let list = [];
           try {
             const d = await api("/api/sessions", null, state.key, "GET");
-            list = (d.sessions || []).slice(-12);
+            list = (d.sessions || []).slice(-12).reverse();
           } catch (e) { screen.sys("Erreur : " + e.message); return; }
           if (!list.length) { screen.sys("Aucune conversation. /new pour commencer."); return; }
           screen.openModal("Conversations", [
+            ...list.map((s) => ({ label: `${String(s.title || "conversation").slice(0, 35)} — ${String(s.session_id).slice(0, 8)} • ${s.messages_used || 0} msgs`, value: s.session_id })),
             { label: "＋ Nouvelle conversation", value: "__new" },
-            ...list.map((s) => ({ label: `${String(s.session_id).slice(0, 8)} • ${s.messages_used || 0} msgs — ${(s.title || "").slice(0, 30)}`, value: s.session_id })),
           ], async (v) => {
             if (!v) { screen.render(); return; }
             try {
               if (v === "__new") {
                 const id = await newSession(state.key, state.model);
+                screen.resetConversationView();
                 screen.sys("Nouvelle conversation : " + String(id).slice(0, 8));
               } else {
                 setSessionId(v);
                 const found = list.find((s) => s.session_id === v);
-                if (found && found.model) state.model = found.model;
-                screen.sys("Conversation : " + String(v).slice(0, 8));
+                if (found && found.model) { state.model = found.model; saveCfg(); }
+                const restored = screen.loadConversationHistory(v);
+                screen.sys(`Conversation : ${String(v).slice(0, 8)}${restored.length ? ` • ${restored.length} messages` : ""}`);
               }
               await screen.refreshQuota();
               screen.render();
@@ -1974,7 +1999,7 @@ async function runTUI(state, updateAvailable) {
       }
     }
     const { display, send } = expandMentions(line);
-    if (!skipPush) screen.messages.push({ role: "user", text: display, time: timeStr() });
+    if (!skipPush) { screen.messages.push({ role: "user", text: display, time: timeStr() }); saveConversation(); }
     screen.lastPrompt = send;
     screen.busy = true;
     screen.cancelled = false;
@@ -2011,6 +2036,7 @@ async function runTUI(state, updateAvailable) {
       if (m.role === "assistant" && !m.meta) { m.meta = { ms, tok: Math.max(1, Math.round((m.full || m.text || "").length / 4)) }; break; }
       if (m.role === "user") break;
     }
+    saveConversation();
     screen.busy = false;
     screen.abort = null;
     await screen.refreshQuota();
@@ -2060,6 +2086,7 @@ async function runTUI(state, updateAvailable) {
   }, 30 * 60 * 1000);
   if (updTimer.unref) updTimer.unref();
   screen.sys(`${AURA_NAME} • effort ${state.effort} • dossier ${process.cwd()}`);
+  if (restoredCount) screen.sys(`Conversation locale reprise (${restoredCount} messages) — /new pour recommencer.`);
   screen.sys("Tape / pour voir les commandes. Les réponses s'affichent ici en direct.");
   screen.busy = true;
   await screen.refreshQuota();
@@ -2142,9 +2169,16 @@ async function main() {
     let sid = getSessionId();
     try {
       if (!sid) sid = await newSession(key, model);
+      const priorDisplay = localConversationLoad(sid);
       const d = await api("/api/chat", { message: q, session_id: sid, model, effort, remember: true }, key);
       const tc = Array.isArray(d.tool_calls) && d.tool_calls.length ? d.tool_calls[0] : null;
       const answer = (d.reply || "").trim() || (tc ? `Action demandée : ${tc.name}. Lance auracode en plein écran pour l'exécuter.` : "(réponse vide d'AutoAI — réessaie)");
+      try {
+        localConversationSave(sid, priorDisplay.concat([
+          { role: "user", text: q, time: timeStr() },
+          { role: "assistant", text: answer, full: answer, time: timeStr() },
+        ]), { model, cwd: process.cwd() });
+      } catch { /* ignore */ }
       if (printMode && outFormat === "json") console.log(JSON.stringify({ effort, session_id: sid, answer }));
       else console.log("\n" + answer + "\n");
     } catch (e) {

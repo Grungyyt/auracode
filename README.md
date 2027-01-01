@@ -38,6 +38,10 @@ Dans l'interface : `/new` `/effort` `/quota` `/image` `/copy` `/export` `/theme`
 
 **F2** affiche l'API actuelle : **AutoAI** (raison : VTH AI est down). AutoAI est un produit de VTH AI.
 
+## Conversations sauvegardées
+
+Les conversations sont enregistrées sur ton PC dans `~/.auracode/conversations.json`. Quand tu relances `auracode` dans le même dossier, Aura reprend la dernière conversation avec ses messages. `/conv` (ou Ctrl+O), `/sessions` et `/resume` ouvrent une conversation enregistrée. `/new` démarre une conversation vide et `/clear` efface l'écran et la mémoire locale de la conversation affichée. Les 40 dernières conversations sont conservées.
+
 ## Notifications
 
 AuraCode envoie une notification quand Aura termine une tâche et quand elle attend une réponse (question dans sa réponse ou confirmation avant une action). Notification système : toast Windows, centre de notifications macOS, `notify-send` sous Linux ; plus une cloche et une notification du terminal. Pour les couper : variable d'environnement `AURACODE_NO_NOTIF=1`.

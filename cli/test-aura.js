@@ -59,7 +59,8 @@ const EXPORTS = [
   "trimChatMessages", "wantsAction", "serializeTool", "extractTool",
   "skillParse", "listSkills", "backupList", "snapshotFile", "sessionSpend",
   "denyHit", "DENY_MSG", "formatAdminStats", "sandboxSpawnArgs", "unavailableText", "auraFile",
-  "checkUpdate", "selfUpdate", "localChatLoad", "localChatSave", "TOOLS",
+  "checkUpdate", "selfUpdate", "localChatLoad", "localChatSave", "localChatClear", "TOOLS",
+  "getSessionId", "setSessionId", "localSessions", "localConversationLoad", "localConversationSave", "localConversationClear", "CONVERSATIONS_FILE",
   "cmpVer", "stripAnsi", "wrapText", "wrapRows", "mdInline", "truncVis", "vbar", "calcExpr", "parseDur",
   "exportTxt", "exportHtml", "findMatches", "fmtSize", "loadJson", "saveJson",
   "notifClean", "extractQuestion", "replyAsksQuestion", "notifTerminalSeq", "notifCommand", "sendNotification", "notifyTaskDone", "notifyTurnEnd", "notifyQuestion",
@@ -82,9 +83,10 @@ const {
   trimChatMessages, wantsAction, serializeTool, extractTool,
   skillParse, listSkills, backupList, snapshotFile, sessionSpend,
   denyHit, DENY_MSG, formatAdminStats, sandboxSpawnArgs, unavailableText, auraFile,
-  checkUpdate, selfUpdate, localChatLoad, localChatSave, TOOLS,
+  checkUpdate, selfUpdate, localChatLoad, localChatSave, localChatClear, TOOLS,
+  getSessionId, setSessionId, localSessions, localConversationLoad, localConversationSave, localConversationClear, CONVERSATIONS_FILE,
   cmpVer, stripAnsi, wrapText, wrapRows, mdInline, truncVis, vbar, calcExpr, parseDur,
-  exportTxt, exportHtml, findMatches, fmtSize,
+  exportTxt, exportHtml, findMatches, fmtSize, saveJson,
   notifClean, extractQuestion, replyAsksQuestion, notifTerminalSeq, notifCommand, sendNotification, notifyTaskDone, notifyTurnEnd, notifyQuestion,
   Screen, COMMANDS, handleBusyCommand,
 } = app;
@@ -986,12 +988,13 @@ group("interface terminal (Screen)", () => {
     const s = makeScreen(t, { cols: 100, rows: 30 });
     s.sidebar = true;
     s.sessionsCache = [
-      { session_id: "abcdef1234567890", usage_percent: 40 },
+      { session_id: "abcdef1234567890", usage_percent: 40, title: "Plan de test" },
       { session_id: "9876543210abcdef", usage_percent: 0 },
     ];
     let out = await renderPlain(t, s);
     t.includes(out, "Sessions (2)");
     t.includes(out, "1 abcdef12");
+    t.includes(out, "Plan de test", "titre de la conversation visible dans le panneau");
     t.includes(out, "2 98765432");
     t.includes(out, "▏");
     s.sidebar = false; s.account = true; s.accountCache = { sessions: 2 }; s.quotaText = "AutoAI";
@@ -1207,7 +1210,252 @@ group("notifications", () => {
 });
 
 // =====================================================================
-// 7. Version, bundle et CI
+// 7. Conversations locales (sauvegarde PC et reprise)
+// =====================================================================
+group("conversations locales", () => {
+  const CONV = CONVERSATIONS_FILE;
+  const preserve = async (fn) => {
+    const had = fs.existsSync(CONV);
+    const prev = had ? fs.readFileSync(CONV) : null;
+    try { return await fn(); }
+    finally {
+      try {
+        if (had) fs.writeFileSync(CONV, prev);
+        else if (fs.existsSync(CONV)) fs.unlinkSync(CONV);
+      } catch { /* ignore */ }
+    }
+  };
+
+  test("sauvegarde et recharge une conversation locale", async (t) => {
+    await preserve(() => {
+      const sid = "conv-test-" + Date.now();
+      const msgs = [
+        { role: "system", text: "bannière" },
+        { role: "user", text: "Comment créer un fichier ?", time: "10:00" },
+        { role: "assistant", text: "Voici", full: "Voici comment créer un fichier avec write_file.", time: "10:00", meta: { ms: 1.5, tok: 12 } },
+        { role: "tool", name: "write_file", ok: true, ms: 0.2, output: "OK", time: "10:00" },
+        { role: "user", text: "   " },
+      ];
+      t.eq(localConversationSave(sid, msgs, { model: "prumagpt-5.6", cwd: "/tmp/projet" }), true);
+      t.ok(fs.existsSync(CONV), "fichier conversations.json créé sur le PC");
+      const loaded = localConversationLoad(sid);
+      t.eq(loaded.length, 3, "messages système et vides ignorés");
+      t.eq(loaded[0].role, "user");
+      t.eq(loaded[0].text, "Comment créer un fichier ?");
+      t.eq(loaded[0].time, "10:00");
+      t.eq(loaded[1].role, "assistant");
+      t.eq(loaded[1].text, "Voici comment créer un fichier avec write_file.", "texte complet restauré (pas la frappe partielle)");
+      t.eq(loaded[1].full, loaded[1].text);
+      t.deepEq(loaded[1].meta, { ms: 1.5, tok: 12 });
+      t.eq(loaded[2].role, "tool");
+      t.eq(loaded[2].name, "write_file");
+      t.eq(loaded[2].ok, true);
+      t.eq(loaded[2].output, "OK");
+      t.eq(loaded[2].ms, 0.2);
+      const all = JSON.parse(fs.readFileSync(CONV, "utf8"));
+      t.eq(all[sid].title, "Comment créer un fichier ?", "titre = premier message utilisateur");
+      t.eq(all[sid].model, "prumagpt-5.6");
+      t.eq(all[sid].cwd, "/tmp/projet");
+      t.ok(all[sid].updatedAt > 0);
+      t.eq(localConversationSave(sid, [{ role: "user", text: "Suite" }, { role: "assistant", text: "OK", full: "OK" }]), true);
+      const all2 = JSON.parse(fs.readFileSync(CONV, "utf8"));
+      t.eq(all2[sid].title, "Comment créer un fichier ?", "titre stable après plusieurs échanges");
+      t.eq(localConversationLoad(sid).length, 2);
+      t.eq(localConversationLoad(sid)[0].text, "Suite");
+    });
+  });
+
+  test("titre borné, identifiants invalides et fichier absent", async (t) => {
+    await preserve(() => {
+      if (fs.existsSync(CONV)) fs.unlinkSync(CONV);
+      t.deepEq(localConversationLoad("inconnu"), [], "conversation inconnue = vide");
+      t.eq(localConversationSave("", [{ role: "user", text: "x" }]), false);
+      t.eq(localConversationSave("conv-vide", []), false, "conversation vide : rien à enregistrer");
+      const sid = "conv-long-" + Date.now();
+      const long = "Mot ".repeat(30).trim();
+      localConversationSave(sid, [{ role: "user", text: long }]);
+      const e = JSON.parse(fs.readFileSync(CONV, "utf8"))[sid];
+      t.ok(e.title.length <= 60, "titre borné à 60 caractères");
+      t.ok(e.title.endsWith("…"));
+      t.ok(long.startsWith(e.title.slice(0, -1)));
+    });
+  });
+
+  test("limites : messages, taille et nombre de conversations", async (t) => {
+    await preserve(() => {
+      const sid = "conv-limites-" + Date.now();
+      const msgs = [];
+      for (let i = 0; i < 260; i++) msgs.push({ role: i % 2 ? "assistant" : "user", text: "m" + i, full: "m" + i });
+      localConversationSave(sid, msgs);
+      const loaded = localConversationLoad(sid);
+      t.eq(loaded.length, 200, "200 derniers messages maximum");
+      t.eq(loaded[loaded.length - 1].text, "m259", "les plus récents sont gardés");
+      t.eq(loaded[0].text, "m60");
+      const big = "a".repeat(30000);
+      localConversationSave(sid, [{ role: "user", text: "gros" }, { role: "assistant", text: big, full: big }]);
+      t.eq(localConversationLoad(sid)[1].text.length, 20000, "réponse bornée à 20 000 caractères");
+      const all = {};
+      for (let i = 0; i < 45; i++) all["bulk-" + i] = { id: "bulk-" + i, title: "t" + i, updatedAt: 1000 + i, messages: [{ role: "user", text: "u" + i }] };
+      saveJson(CONV, all);
+      localConversationSave(sid, [{ role: "user", text: "récent" }]);
+      const kept = JSON.parse(fs.readFileSync(CONV, "utf8"));
+      t.ok(Object.keys(kept).length <= 40, "40 conversations maximum");
+      t.ok(kept[sid], "la plus récente est conservée");
+      t.ok(!kept["bulk-0"], "les plus anciennes sont supprimées");
+      t.ok(kept["bulk-44"], "les plus récentes sont conservées");
+    });
+  });
+
+  test("anciennes conversations reprises et /clear sans retour", async (t) => {
+    await preserve(() => {
+      const sid = "conv-legacy-" + Date.now();
+      localChatSave(sid, [
+        { role: "user", content: "Fais un dossier" },
+        { role: "assistant", content: "<tool name=\"list_dir\">{}</tool>" },
+        { role: "user", content: "Résultat de list_dir :\n..." },
+        { role: "assistant", content: "C'est fait <tool name=\"read_file\">{\"path\":\"a\"}</tool>" },
+      ]);
+      const legacy = localConversationLoad(sid);
+      t.eq(legacy.length, 2, "reprise des conversations sans affichage enregistré");
+      t.eq(legacy[0].text, "Fais un dossier");
+      t.eq(legacy[1].text, "C'est fait", "trace d'outil retirée");
+      t.eq(legacy[1].full, "C'est fait");
+      localConversationSave(sid, [{ role: "user", text: "Bonjour" }, { role: "assistant", text: "Salut", full: "Salut" }]);
+      t.eq(localConversationLoad(sid).length, 2);
+      t.eq(localConversationClear(sid), true);
+      t.deepEq(localConversationLoad(sid), [], "écran effacé, pas de retour de l'ancien historique IA");
+      localConversationSave(sid, []);
+      t.deepEq(localConversationLoad(sid), [], "sauvegarde vide ne ressuscite rien");
+      const entry = JSON.parse(fs.readFileSync(CONV, "utf8"))[sid];
+      t.ok(entry && Array.isArray(entry.messages) && entry.messages.length === 0, "entrée vide conservée");
+      t.eq(localConversationLoad("conv-absent").length, 0);
+      const fresh = "conv-fraiche-" + Date.now();
+      t.eq(localConversationClear(fresh), false, "conversation neuve et vide : aucune entrée fantôme créée");
+      t.ok(!Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(CONV, "utf8")), fresh));
+    });
+  });
+
+  test("localSessions expose titre, modèle, nombre de messages et l'ordre récent", async (t) => {
+    await preserve(() => {
+      const sidOld = "conv-order-old-" + Date.now();
+      const sidNew = "conv-order-new-" + Date.now();
+      const all = {};
+      all[sidOld] = { id: sidOld, title: "Ancienne", model: "aura-1.1", updatedAt: 100, cwd: "/x", messages: [{ role: "user", text: "a" }, { role: "assistant", text: "b" }] };
+      all[sidNew] = { id: sidNew, title: "Nouvelle", model: "prumagpt-5.6", updatedAt: 200, cwd: "/x", messages: [{ role: "user", text: "a" }, { role: "assistant", text: "b" }, { role: "user", text: "c" }, { role: "assistant", text: "d" }] };
+      saveJson(CONV, all);
+      const list = localSessions();
+      const iOld = list.findIndex((s) => s.session_id === sidOld);
+      const iNew = list.findIndex((s) => s.session_id === sidNew);
+      t.ok(iOld >= 0 && iNew >= 0, "conversations locales listées");
+      t.ok(iNew > iOld, "la conversation la plus récente est en dernier (reprise par défaut)");
+      t.eq(list[iNew].title, "Nouvelle");
+      t.eq(list[iNew].model, "prumagpt-5.6");
+      t.eq(list[iNew].messages_used, 2, "2 échanges");
+    });
+  });
+
+  test("fichier abîmé, réparation, types invalides et tailles relues", async (t) => {
+    await preserve(() => {
+      const sid = "conv-corrupt-" + Date.now();
+      fs.writeFileSync(CONV, "{ pas du json");
+      try { fs.unlinkSync(CONV + ".corrupt"); } catch { /* absent */ }
+      t.eq(localConversationLoad(sid).length, 0, "fichier illisible : pas de plantage");
+      t.eq(localConversationSave(sid, [{ role: "user", text: "Après corruption" }]), true, "la sauvegarde répare le fichier");
+      t.ok(fs.existsSync(CONV + ".corrupt"), "copie du fichier abîmé conservée");
+      t.eq(fs.readFileSync(CONV + ".corrupt", "utf8"), "{ pas du json");
+      t.eq(JSON.parse(fs.readFileSync(CONV, "utf8"))[sid].title, "Après corruption");
+      t.ok(!fs.readdirSync(HOME).some((f) => f.includes(".tmp-")), "aucun fichier temporaire laissé");
+      try { fs.unlinkSync(CONV + ".corrupt"); } catch { /* ignore */ }
+      const many = [];
+      for (let i = 0; i < 5000; i++) many.push({ role: "user", text: "m" + i });
+      many.push({ role: "assistant", text: "x".repeat(50000), full: "y".repeat(50000), meta: "pas un objet" });
+      many.push({ role: "inconnu", text: "zz" }, null, 42);
+      saveJson(CONV, {
+        [sid]: { title: 123, model: { x: 1 }, updatedAt: "vite", messages: many },
+        "conv-texte": "pas un objet",
+      });
+      const bounded = localConversationLoad(sid);
+      t.eq(bounded.length, 200, "entrées relues bornées à 200");
+      t.eq(bounded[bounded.length - 1].role, "assistant");
+      t.eq(bounded[bounded.length - 1].text.length, 20000, "texte relu borné");
+      t.eq(bounded[bounded.length - 1].meta, null);
+      const listed = localSessions().find((s) => s.session_id === sid);
+      t.ok(listed, "conversation mal typée listée sans erreur");
+      t.eq(listed.title, "conversation", "titre non texte remplacé");
+      t.eq(listed.model, null, "modèle non texte ignoré");
+      t.eq(typeof listed.messages_used, "number");
+      t.eq(localConversationLoad("conv-texte").length, 0, "entrée chaîne ignorée");
+    });
+  });
+
+  test("changement de conversation : mémoire IA et état lié remis à zéro", async (t) => {
+    await preserve(() => {
+      const sidOld = "conv-state-old-" + Date.now();
+      const sidNew = "conv-state-new-" + Date.now();
+      localChatSave(sidNew, [{ role: "user", content: "ancienne mémoire" }]);
+      t.ok(localChatLoad(sidNew).length > 0);
+      localChatClear(sidNew);
+      t.deepEq(localChatLoad(sidNew), [], "mémoire IA effacée avec /clear");
+      localConversationSave(sidOld, [{ role: "user", text: "prompt A" }, { role: "assistant", text: "réponse A", full: "réponse A" }]);
+      const s = makeScreen(t, { cols: 100, rows: 30 });
+      s.lastPrompt = "prompt d'une autre conversation";
+      s.plan = { task: "plan A", steps: ["x"], idx: 0 };
+      s.cancelled = true;
+      const restored = s.loadConversationHistory(sidOld);
+      t.eq(restored.length, 2);
+      t.eq(s.lastPrompt, "prompt A", "prompt à relancer = dernier message utilisateur de cette conversation");
+      t.eq(s.plan, null, "plan de l'ancienne conversation effacé");
+      t.eq(s.cancelled, false);
+      s.resetConversationView();
+      t.eq(s.messages.length, 0);
+      t.eq(s.lastPrompt, null, "plus de /retry après /new");
+      t.eq(s.plan, null);
+      s.lastPrompt = "prompt B";
+      s.loadConversationHistory("conv-vide-" + Date.now());
+      t.eq(s.lastPrompt, null, "conversation sans message : pas de retry hérité");
+      t.eq(s.messages.length, 0);
+    });
+  });
+
+  test("Screen.switchSession recharge les messages et les mises à jour persistent", async (t) => {
+    await preserve(async () => {
+      const sidA = "conv-screen-a-" + Date.now();
+      const sidB = "conv-screen-b-" + Date.now();
+      const sessFile = path.join(HOME, "sessions.json");
+      const prevSess = fs.existsSync(sessFile) ? fs.readFileSync(sessFile) : null;
+      try {
+        localConversationSave(sidA, [{ role: "user", text: "question A" }, { role: "assistant", text: "réponse A", full: "réponse A" }]);
+        localConversationSave(sidB, [{ role: "user", text: "question B" }, { role: "assistant", text: "réponse B", full: "réponse B", meta: { ms: 2, tok: 5 } }], { model: "prumagpt-5.6" });
+        const s = makeScreen(t, { cols: 100, rows: 30 });
+        setSessionId(sidA);
+        let persisted = 0;
+        s.persist = () => { persisted++; };
+        s.sessionsCache = [{ session_id: sidA, model: null }, { session_id: sidB, model: "prumagpt-5.6", title: "B" }];
+        await t.captureStdout(() => s.switchSession(1));
+        t.eq(getSessionId(), sidB, "session active mise à jour");
+        t.eq(s.state.model, "prumagpt-5.6");
+        const texts = s.messages.map((m) => m.text || m.full);
+        t.includes(texts, "question B");
+        t.includes(texts, "réponse B");
+        t.ok(!texts.includes("question A"), "les messages de l'ancienne conversation sont remplacés");
+        const assistant = s.messages.find((m) => m.role === "assistant");
+        t.eq(assistant.full, "réponse B");
+        t.deepEq(assistant.meta, { ms: 2, tok: 5 });
+        t.ok(s.messages.some((m) => m.role === "system" && m.text.includes("Session :")), "confirmation affichée");
+        await t.captureStdout(() => { s.assistant("nouvelle réponse"); });
+        t.eq(persisted, 1, "Screen.assistant appelle la sauvegarde");
+        await t.captureStdout(() => { if (s.typingMsg) s.typingMsg.text = s.typingMsg.full; s.tool("read_file", true, 0.1, "ok"); });
+        t.eq(persisted, 2, "Screen.tool appelle la sauvegarde");
+        if (s.typeTimer) { clearInterval(s.typeTimer); s.typeTimer = null; }
+      } finally {
+        if (prevSess == null) { try { fs.unlinkSync(sessFile); } catch { /* ignore */ } } else fs.writeFileSync(sessFile, prevSess);
+      }
+    });
+  });
+});
+
+// =====================================================================
+// 8. Version, bundle et CI
 // =====================================================================
 group("version, bundle et CI", () => {
   test("la version de package.json est valide et injectée dans les prompts", (t) => {

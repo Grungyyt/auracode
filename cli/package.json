@@ -1,6 +1,6 @@
 {
   "name": "auracode",
-  "version": "27.1.0.0.25",
+  "version": "27.1.0.0.26",
   "description": "AuraCode — assistant IA terminal propulsé par AutoAI (produit de VTH AI)",
   "bin": {
     "auracode": "./bin/auracode.js"

@@ -327,7 +327,7 @@ const COMMANDS = [
   { name: "/go", desc: "Exécute l'étape suivante" },
   { name: "/goall", desc: "Exécute tout le plan" },
   { name: "/macro", desc: "Macros : /macro add <nom> <texte>" },
-  { name: "/conv", desc: "Conversations serveur (modale)" },
+  { name: "/conv", desc: "Conversations locales (modale)" },
   { name: "/review", desc: "Relit du code : /review [fichier]" },
   { name: "/persona", desc: "Instructions perso : /persona <texte>" },
   { name: "/head", desc: "Début de fichier : /head [n] <f>" },
@@ -417,6 +417,7 @@ class Screen {
     this.completion = null;
     this.confirmState = null;
     this.notify = notifyQuestion;
+    this.persist = null;
     this.busy = false;
     this.stopped = false;
     this.queue = [];
@@ -513,6 +514,7 @@ class Screen {
     const m = { role: "assistant", text: "", full: String(text), time: timeStr(), meta };
     this.messages.push(m);
     if (this.messages.length > 300) this.messages.splice(0, this.messages.length - 300);
+    try { if (typeof this.persist === "function") this.persist(); } catch { /* ignore */ }
     if (this.typeTimer) clearInterval(this.typeTimer);
     this.typingMsg = m;
     this.typeTimer = setInterval(() => {
@@ -532,6 +534,7 @@ class Screen {
     this.lastTool = name;
     this.messages.push({ role: "tool", name: String(name), ok: !!ok, ms: ms == null ? null : ms, output: String(output || "").slice(0, 2000), time: timeStr() });
     if (this.messages.length > 300) this.messages.splice(0, this.messages.length - 300);
+    try { if (typeof this.persist === "function") this.persist(); } catch { /* ignore */ }
     this.render();
   }
 
@@ -655,12 +658,39 @@ class Screen {
     return { sbW, rows: tinted.slice(0, h) };
   }
 
+  // État propre à une conversation : à vider quand on en change ou qu'on repart de zéro.
+  resetConversationView() {
+    this.messages = [];
+    this.stuck = true;
+    this.scroll = 0;
+    this.lastPrompt = null;
+    this.plan = null;
+    this.cancelled = false;
+  }
+
+  // Charge l'affichage enregistré d'une conversation et remet l'état lié (prompt à relancer, plan).
+  loadConversationHistory(sid) {
+    const restored = localConversationLoad(sid);
+    this.messages = restored;
+    this.stuck = true;
+    this.scroll = 0;
+    this.plan = null;
+    this.cancelled = false;
+    let lp = null;
+    for (let i = restored.length - 1; i >= 0; i--) {
+      if (restored[i].role === "user" && String(restored[i].text || "").trim()) { lp = restored[i].text; break; }
+    }
+    this.lastPrompt = lp;
+    return restored;
+  }
+
   async switchSession(i) {
     const s = this.sessionsCache[i];
     if (!s || !s.session_id) return;
     setSessionId(s.session_id);
     if (s.model) this.state.model = s.model;
-    this.sys("Session : " + String(s.session_id).slice(0, 8));
+    const restored = this.loadConversationHistory(s.session_id);
+    this.sys(`Session : ${String(s.session_id).slice(0, 8)}${restored.length ? ` • ${restored.length} messages` : ""}`);
     await this.refreshQuota();
     this.render();
   }
@@ -677,7 +707,10 @@ class Screen {
       const id = String(s.session_id || "?").slice(0, 8);
       const mark = s.session_id && s.session_id === cur ? "●" : " ";
       const pct = Math.max(0, Math.min(100, Number(s.usage_percent) || 0));
-      rows.push(`${mark}${i + 1} ${id} ${vbar(pct, 5)}`.slice(0, sbW));
+      const head = `${mark}${i + 1} ${id} ${stripAnsi(vbar(pct, 5))}`;
+      const title = String(s.title || "").replace(/\s+/g, " ").trim();
+      const room = sbW - head.length - 1;
+      rows.push(head + (title && room > 1 ? " " + truncVis(title, room) : ""));
     }
     while (rows.length < h - 1) rows.push("");
     rows.push("Alt+n • Échap fermer".slice(0, sbW));

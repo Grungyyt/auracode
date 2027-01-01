@@ -194,6 +194,11 @@ async function selfUpdate(quiet = false) {
 
 // Historique local des conversations (AutoAI est sans état : la mémoire vit ici).
 const CHAT_HISTORY_FILE = path.join(HOME, "chat-history.json");
+// Conversations affichées dans l'interface : sauvegardées sur le PC pour être reprises après fermeture.
+const CONVERSATIONS_FILE = path.join(HOME, "conversations.json");
+const CONV_MAX = 40;
+const CONV_MAX_MSGS = 200;
+const CONV_MAX_CHARS = 240000;
 const localChatLoad = (sid) => {
   try {
     const all = loadJson(CHAT_HISTORY_FILE, {});
@@ -212,26 +217,176 @@ const localChatSave = (sid, msgs) => {
     saveJson(CHAT_HISTORY_FILE, all);
   } catch { /* ignore */ }
 };
+const localChatClear = (sid) => {
+  try {
+    const all = loadJson(CHAT_HISTORY_FILE, {});
+    const key = String(sid || "local");
+    if (all && Object.prototype.hasOwnProperty.call(all, key)) { delete all[key]; saveJson(CHAT_HISTORY_FILE, all); }
+  } catch { /* ignore */ }
+};
+// Lecture tolérante du fichier des conversations : sauvegarde le fichier abîmé avant réparation.
+function conversationStore() {
+  let raw = "";
+  try { raw = fs.readFileSync(CONVERSATIONS_FILE, "utf8"); } catch { return {}; }
+  try {
+    const obj = JSON.parse(raw);
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) return obj;
+  } catch { /* JSON invalide */ }
+  if (raw.trim()) {
+    try {
+      const bak = CONVERSATIONS_FILE + ".corrupt";
+      if (!fs.existsSync(bak)) fs.writeFileSync(bak, raw);
+    } catch { /* ignore */ }
+  }
+  return {};
+}
+// Instantané sérialisable des messages affichés (texte complet, rôles utiles, limites de taille).
+function conversationSnapshot(messages) {
+  const arr = Array.isArray(messages) ? messages : [];
+  const out = [];
+  let total = 0;
+  for (let i = arr.length - 1; i >= 0 && out.length < CONV_MAX_MSGS; i--) {
+    const m = arr[i];
+    if (!m || typeof m !== "object") continue;
+    let item = null;
+    if (m.role === "user") {
+      const text = String(m.text || "").slice(0, 8000);
+      if (text.trim()) item = { role: "user", text, time: String(m.time || "") };
+    } else if (m.role === "assistant") {
+      const text = String(m.full != null ? m.full : (m.text || "")).slice(0, 20000);
+      if (text.trim()) {
+        const meta = m.meta && typeof m.meta === "object" ? { ms: Number(m.meta.ms) || 0, tok: Number(m.meta.tok) || 0 } : null;
+        item = { role: "assistant", text, time: String(m.time || ""), meta };
+      }
+    } else if (m.role === "tool") {
+      const ms = m.ms == null || m.ms === "" ? null : Number(m.ms);
+      item = {
+        role: "tool", name: String(m.name || "").slice(0, 80), ok: !!m.ok,
+        ms: Number.isFinite(ms) ? ms : null,
+        output: String(m.output || "").slice(0, 2000), time: String(m.time || ""),
+      };
+    }
+    if (!item) continue;
+    const size = (item.text || item.output || "").length + (item.name || "").length + 64;
+    if (out.length && total + size > CONV_MAX_CHARS) break;
+    out.push(item);
+    total += size;
+  }
+  return out.reverse();
+}
+// Anciennes conversations (chat-history.json sans affichage) : reconstruit un historique lisible.
+function conversationFromChatHistory(msgs) {
+  const out = [];
+  for (const m of Array.isArray(msgs) ? msgs : []) {
+    if (!m || typeof m !== "object") continue;
+    const role = m.role === "assistant" ? "assistant" : "user";
+    let text = String(m.content || "").trim();
+    if (!text) continue;
+    if (role === "user" && /^(Résultat de |NON\. Tu as accès|Ta réponse précédente était vide)/.test(text)) continue;
+    text = text.replace(/<tool\s+name="[^"]+">[\s\S]*?<\/tool>/g, "").trim();
+    if (!text) continue;
+    if (text.length > 8000) text = text.slice(0, 8000);
+    out.push(role === "assistant" ? { role: "assistant", text, full: text, time: "", meta: null } : { role: "user", text, time: "" });
+  }
+  return out.slice(-24);
+}
+function normalizeConversationMessages(list) {
+  const out = [];
+  for (const m of Array.isArray(list) ? list : []) {
+    if (!m || typeof m !== "object") continue;
+    if (m.role === "user") {
+      const text = String(m.text || "").slice(0, 8000);
+      if (text.trim()) out.push({ role: "user", text, time: String(m.time || "") });
+    } else if (m.role === "assistant") {
+      const text = String(m.text || "").slice(0, 20000);
+      if (!text.trim()) continue;
+      const meta = m.meta && typeof m.meta === "object" ? { ms: Number(m.meta.ms) || 0, tok: Number(m.meta.tok) || 0 } : null;
+      out.push({ role: "assistant", text, full: text, time: String(m.time || ""), meta });
+    } else if (m.role === "tool") {
+      const ms = m.ms == null ? null : Number(m.ms);
+      out.push({ role: "tool", name: String(m.name || "").slice(0, 80), ok: !!m.ok, ms: Number.isFinite(ms) ? ms : null, output: String(m.output || "").slice(0, 2000), time: String(m.time || "") });
+    }
+  }
+  return out.slice(-CONV_MAX_MSGS);
+}
+function localConversationLoad(sid) {
+  const id = String(sid || "").trim();
+  if (!id) return [];
+  const all = conversationStore();
+  const entry = all[id] && typeof all[id] === "object" ? all[id] : null;
+  if (entry) return normalizeConversationMessages(entry.messages);
+  try { return conversationFromChatHistory(localChatLoad(id)); } catch { return []; }
+}
+function localConversationSave(sid, messages, meta = {}) {
+  const id = String(sid || "").trim();
+  if (!id) return false;
+  const clean = conversationSnapshot(messages);
+  try {
+    const all = conversationStore();
+    const prev = all[id] && typeof all[id] === "object" ? all[id] : null;
+    if (!clean.length && !prev) return false;
+    const firstUser = clean.find((m) => m.role === "user");
+    const rawTitle = String(meta.title || (prev && typeof prev.title === "string" && prev.title) || (firstUser && firstUser.text) || "Conversation").replace(/\s+/g, " ").trim();
+    const title = rawTitle.length > 60 ? rawTitle.slice(0, 59).trimEnd() + "…" : (rawTitle || "Conversation");
+    const prevModel = prev && typeof prev.model === "string" ? prev.model : null;
+    all[id] = {
+      id, title, updatedAt: Date.now(),
+      cwd: String(meta.cwd || (prev && prev.cwd) || process.cwd()),
+      model: typeof meta.model === "string" ? meta.model : prevModel,
+      messages: clean,
+    };
+    const keys = Object.keys(all).sort((a, b) => (Number(all[a] && all[a].updatedAt) || 0) - (Number(all[b] && all[b].updatedAt) || 0));
+    while (keys.length > CONV_MAX) delete all[keys.shift()];
+    saveJson(CONVERSATIONS_FILE, all);
+    return true;
+  } catch { return false; }
+}
+function localConversationClear(sid) {
+  const id = String(sid || "").trim();
+  if (!id) return false;
+  const all = conversationStore();
+  const prev = all[id] && typeof all[id] === "object" ? all[id] : null;
+  // Conversation neuve et vide : rien à enregistrer (ne pas créer d'entrée fantôme dans /conv).
+  let hadHistory = false;
+  try { hadHistory = localChatLoad(id).length > 0; } catch { /* ignore */ }
+  if (!prev && !hadHistory) return false;
+  try {
+    all[id] = {
+      id, title: prev && typeof prev.title === "string" && prev.title ? prev.title : "Conversation", updatedAt: Date.now(),
+      cwd: String((prev && prev.cwd) || process.cwd()), model: prev && typeof prev.model === "string" ? prev.model : null, messages: [],
+    };
+    saveJson(CONVERSATIONS_FILE, all);
+    return true;
+  } catch { return false; }
+}
 function localSessions() {
   const map = sessionFile();
-  const all = loadJson(CHAT_HISTORY_FILE, {});
-  const seen = new Set();
-  const list = [];
-  for (const cwd of Object.keys(map)) {
-    const id = map[cwd];
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    list.push({ id, title: path.basename(cwd) || cwd });
+  const chatsRaw = loadJson(CHAT_HISTORY_FILE, {});
+  const chats = chatsRaw && typeof chatsRaw === "object" && !Array.isArray(chatsRaw) ? chatsRaw : {};
+  const convs = conversationStore();
+  const seen = new Map();
+  const add = (id, info) => {
+    if (!id) return;
+    const cur = seen.get(id);
+    if (!cur) { seen.set(id, { session_id: String(id), model: null, usage_percent: 0, messages_used: 0, title: "conversation", updatedAt: 0, ...info }); return; }
+    Object.assign(cur, info);
+  };
+  for (const cwd of Object.keys(map)) add(map[cwd], { title: path.basename(cwd) || cwd, updatedAt: 0 });
+  for (const id of Object.keys(chats)) add(id, { title: "conversation", updatedAt: 0, messages_used: Math.ceil(localChatLoad(id).length / 2) });
+  for (const id of Object.keys(convs)) {
+    const c = convs[id] && typeof convs[id] === "object" ? convs[id] : {};
+    const msgs = Array.isArray(c.messages) ? c.messages : [];
+    const turns = msgs.filter((m) => m && (m.role === "user" || m.role === "assistant")).length;
+    add(id, {
+      title: typeof c.title === "string" && c.title.trim() ? c.title.trim() : "conversation",
+      model: typeof c.model === "string" ? c.model : null,
+      updatedAt: Number(c.updatedAt) || 0,
+      messages_used: Math.ceil(turns / 2),
+    });
   }
-  for (const id of Object.keys(all)) {
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    list.push({ id, title: "conversation" });
-  }
-  return list.map(({ id, title }) => ({
-    session_id: id, model: null, usage_percent: 0,
-    messages_used: Math.ceil(localChatLoad(id).length / 2), title,
-  }));
+  return [...seen.values()]
+    .sort((a, b) => (a.updatedAt - b.updatedAt) || String(a.session_id).localeCompare(String(b.session_id)))
+    .map((s) => ({ session_id: s.session_id, model: s.model || null, usage_percent: 0, messages_used: s.messages_used || 0, title: s.title || "conversation" }));
 }
 // Tronque sans casser le prompt système (premier message).
 function trimChatMessages(msgs, maxMsgs = 26, maxChars = 14000) {
