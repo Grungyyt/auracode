@@ -1563,12 +1563,12 @@ async function runTUI(state, updateAvailable, opts = {}) {
           return;
         }
         case "auto": case "allow": case "deny": {
-          const VALID = ["write_file", "exec", "open_file"];
+          const VALID = ["write_file", "exec", "open_file", "git_pull", "git_push"];
           let tool = arg, mode = cmd === "allow" ? "allow" : cmd === "deny" ? "deny" : "";
           if (cmd === "auto") {
             const parts = String(arg).split(/\s+/).filter(Boolean);
             tool = parts[0] || ""; mode = (parts[1] || "").toLowerCase();
-            if (!tool || !["allow", "deny", "ask"].includes(mode)) { screen.sys("Usage : /auto <outil> <allow|deny|ask>  (outils : write_file, exec, open_file)"); return; }
+            if (!tool || !["allow", "deny", "ask"].includes(mode)) { screen.sys("Usage : /auto <outil> <allow|deny|ask>  (outils : write_file, exec, open_file, git_pull, git_push)"); return; }
           }
           if (!VALID.includes(tool)) { screen.sys("Outil inconnu. Valides : " + VALID.join(", ") + " (/bash et /run suivent exec)"); return; }
           screen.permits = screen.permits || {}; screen.denied = screen.denied || {};
@@ -1580,7 +1580,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
           return;
         }
         case "permissions": {
-          const rows = ["write_file", "exec", "open_file"].map((t) =>
+          const rows = ["write_file", "exec", "open_file", "git_pull", "git_push"].map((t) =>
             `  ${t} : ${(screen.denied || {})[t] ? "toujours refusé" : (screen.permits || {})[t] ? "toujours autorisé" : "demande à chaque fois"}`);
           screen.sys("Règles auto (persistées) :\n" + rows.join("\n") + "\n(/bash et /run suivent exec)");
           return;

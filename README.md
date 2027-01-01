@@ -44,6 +44,10 @@ Dans l'interface : `/new` `/effort` `/quota` `/image` `/copy` `/export` `/theme`
 
 Aura peut chercher sur internet et lire des pages web. Demande par exemple « cherche sur internet … » ou « lis cette page : https://… ». Deux outils sont utilisés : `web_search` (titre, lien et extrait des résultats) et `fetch_url` (texte de la page, 8 000 caractères maximum). Sans clé, la recherche passe par DuckDuckGo Lite puis Bing ; pour une recherche plus fiable, tu peux définir la variable d'environnement `BRAVE_API_KEY` (clé de l'API Brave Search). Les liens vers le réseau local (localhost, adresses privées) sont refusés.
 
+## Git : pull et push avec Aura
+
+Aura sait récupérer et envoyer ton code avec Git. Demande par exemple « fais un pull », « récupère les derniers commits » ou « push mon code sur GitHub ». Deux outils sont utilisés : `git_pull` (`git pull`) et `git_push` (`git push`, avec mise en place automatique du suivi de branche au premier envoi). Aucun envoi forcé (`--force`) n'est fait et un push ne crée pas de commit à ta place. Par défaut, chaque pull ou push demande confirmation ; pour les autoriser sans confirmation : `/auto git_pull allow` et `/auto git_push allow` (ou `/auto <outil> deny|ask`). Git doit être installé et connecté à ton compte (Git Credential Manager, `gh auth login` ou clé SSH). Les modifications non commitées restent locales et sont signalées après le push.
+
 ## Nouvel An 2027
 
 Du 31 décembre 2026 au 7 janvier 2027, AuraCode affiche des feux d'artifice au lancement pour souhaiter une bonne année 2027. Une touche passe l'animation.

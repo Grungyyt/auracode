@@ -380,6 +380,12 @@ group("prompts, identité et AutoAI", () => {
     t.eq(wantsAction("Cherche sur internet la météo à Paris"), true);
     t.eq(wantsAction("Ouvre le lien https://example.com"), true);
     t.eq(wantsAction("Comment chercher sur internet ?"), false);
+    t.eq(wantsAction("Push mon code sur GitHub"), true, "push demandé");
+    t.eq(wantsAction("Fais un pull du dépôt"), true, "pull demandé");
+    t.eq(wantsAction("Récupère les derniers commits"), true);
+    t.eq(wantsAction("Envoie le projet sur GitHub"), true);
+    t.eq(wantsAction("Tu peux push ?"), false, "question sur push");
+    t.eq(wantsAction("Comment faire un pull ?"), false, "question sur pull");
     t.eq(wantsAction(""), false);
   });
 
@@ -615,6 +621,65 @@ group("prompts, identité et AutoAI", () => {
     t.eq(ui.tools[0].ok, true);
     t.includes(ui.tools[0].out, "https://example.com/a");
     t.eq(ui.answers[0], "J'ai trouvé la page.");
+  });
+
+  test("agentTurn permet à Aura de faire git_push puis git_pull", async (t) => {
+    try { fs.unlinkSync(path.join(HOME, "sessions.json")); } catch { /* neuf */ }
+    const base = t.tmpDir("aigit");
+    const remote = path.join(base, "remote.git");
+    const work = path.join(base, "work");
+    const other = path.join(base, "other");
+    const genv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+    const git = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe", env: genv });
+    git(base, ["init", "--bare", remote]);
+    fs.mkdirSync(work);
+    git(work, ["init", "-b", "main"]);
+    git(work, ["config", "user.email", "test@example.com"]);
+    git(work, ["config", "user.name", "Test"]);
+    fs.writeFileSync(path.join(work, "a.txt"), "un\n");
+    git(work, ["add", "a.txt"]);
+    git(work, ["commit", "-m", "premier"]);
+    git(work, ["remote", "add", "origin", remote]);
+    const prev = process.cwd();
+    try {
+      process.chdir(work);
+      let step = 0;
+      t.mockFetch((url, init) => {
+        step++;
+        if (step === 1) {
+          return jsonResponse({
+            choices: [{ message: { content: null, tool_calls: [{ type: "function", function: { name: "git_push", arguments: "{}" } }] } }],
+          });
+        }
+        const contents = JSON.parse(init.body).messages.map((m) => m.content).join("\n");
+        t.includes(contents, "Résultat de git_push :\ngit push OK vers origin/main");
+        return jsonResponse({ choices: [{ message: { content: "Le code est envoyé sur GitHub." } }] });
+      });
+      const ui = makeUi({ confirm: true });
+      await agentTurn("Push mon code sur GitHub", "sk-test", "aura-1.1", "middle", ui);
+      t.eq(ui.answers[0], "Le code est envoyé sur GitHub.");
+      t.eq(ui.tools[0].name, "git_push");
+      t.eq(git(remote, ["rev-parse", "refs/heads/main"]).trim(), git(work, ["rev-parse", "HEAD"]).trim(), "commit envoyé par Aura");
+      git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+      execFileSync("git", ["clone", remote, other], { encoding: "utf8", stdio: "pipe", env: genv });
+      git(other, ["config", "user.email", "test@example.com"]);
+      git(other, ["config", "user.name", "Test"]);
+      fs.writeFileSync(path.join(other, "b.txt"), "deux\n");
+      git(other, ["add", "b.txt"]);
+      git(other, ["commit", "-m", "deux"]);
+      git(other, ["push", "origin", "main"]);
+      step = 0;
+      t.mockFetch(() => {
+        step++;
+        if (step === 1) return jsonResponse({ choices: [{ message: { content: "<tool name=\"git_pull\">{}</tool>" } }] });
+        return jsonResponse({ choices: [{ message: { content: "Le dépôt est à jour." } }] });
+      });
+      const ui2 = makeUi({ confirm: true });
+      await agentTurn("Récupère les derniers commits", "sk-test", "aura-1.1", "middle", ui2);
+      t.eq(ui2.tools[0].name, "git_pull");
+      t.eq(fs.readFileSync(path.join(work, "b.txt"), "utf8"), "deux\n", "fichier récupéré par Aura");
+      t.eq(ui2.answers[0], "Le dépôt est à jour.");
+    } finally { process.chdir(prev); }
   });
 });
 
@@ -1113,7 +1178,7 @@ group("cowork (chat partagé /cowork)", () => {
 // =====================================================================
 group("outils locaux et confirmations", () => {
   test("les outils déclarés couvrent les capacités annoncées", (t) => {
-    for (const name of ["read_file", "list_dir", "write_file", "exec", "search", "open_file", "sysinfo", "web_search", "fetch_url"]) {
+    for (const name of ["read_file", "list_dir", "write_file", "exec", "git_pull", "git_push", "search", "open_file", "sysinfo", "web_search", "fetch_url"]) {
       t.ok(TOOLS[name] && typeof TOOLS[name].run === "function" && typeof TOOLS[name].desc === "string", "outil " + name);
     }
     t.includes(SYSTEM, "write_file");
@@ -1121,7 +1186,13 @@ group("outils locaux et confirmations", () => {
     t.includes(SYSTEM, "open_file");
     t.includes(SYSTEM, "web_search");
     t.includes(SYSTEM, "fetch_url");
+    t.includes(SYSTEM, "git_pull");
+    t.includes(SYSTEM, "git_push");
     t.includes(SYSTEM, "Accès internet");
+    t.includes(AURACODE_ABOUT, "git pull");
+    const srcMain = readSrc("main.js");
+    t.includes(srcMain, "git_push", "/auto et /permissions connaissent git_push");
+    t.includes(srcMain, "git_pull", "/auto et /permissions connaissent git_pull");
   });
 
   test("write_file demande confirmation et n'écrit rien si refusé", async (t) => {
@@ -1155,6 +1226,105 @@ group("outils locaux et confirmations", () => {
     t.eq(denied.confirms.length, 0, "pas de confirmation si refus auto");
     const missing = await TOOLS.exec.run({}, makeUi());
     t.includes(missing, "Argument manquant");
+  });
+
+  test("git_pull et git_push envoient et récupèrent les commits", async (t) => {
+    const base = t.tmpDir("gitops");
+    const remote = path.join(base, "remote.git");
+    const work = path.join(base, "work");
+    const other = path.join(base, "other");
+    const genv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+    const git = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe", env: genv });
+    git(base, ["init", "--bare", remote]);
+    fs.mkdirSync(work);
+    git(work, ["init", "-b", "main"]);
+    git(work, ["config", "user.email", "test@example.com"]);
+    git(work, ["config", "user.name", "Test"]);
+    fs.writeFileSync(path.join(work, "a.txt"), "un\n");
+    git(work, ["add", "a.txt"]);
+    git(work, ["commit", "-m", "premier"]);
+    git(work, ["remote", "add", "origin", remote]);
+    const prev = process.cwd();
+    try {
+      process.chdir(work);
+      const refused = makeUi({ confirm: false });
+      t.eq(await TOOLS.git_push.run({}, refused), "Annulé par l'utilisateur.");
+      t.eq(refused.confirms.length, 1, "push demande confirmation");
+      t.includes(refused.confirms[0].q, "origin/main");
+      const denied = makeUi({ denied: { git_push: true } });
+      t.includes(await TOOLS.git_push.run({}, denied), "Refusé par règle auto (git_push)");
+      t.eq(denied.confirms.length, 0, "pas de confirmation si refus auto");
+      const ui = makeUi({ confirm: true });
+      const pushed = await TOOLS.git_push.run({}, ui);
+      t.includes(pushed, "git push OK vers origin/main");
+      t.eq(ui.confirms.length, 1);
+      const head = git(work, ["rev-parse", "HEAD"]).trim();
+      t.eq(git(remote, ["rev-parse", "refs/heads/main"]).trim(), head, "le commit est arrivé sur le dépôt distant");
+      git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+      execFileSync("git", ["clone", remote, other], { encoding: "utf8", stdio: "pipe", env: genv });
+      git(other, ["config", "user.email", "test@example.com"]);
+      git(other, ["config", "user.name", "Test"]);
+      fs.writeFileSync(path.join(other, "b.txt"), "deux\n");
+      git(other, ["add", "b.txt"]);
+      git(other, ["commit", "-m", "deux"]);
+      git(other, ["push", "origin", "main"]);
+      const pullUi = makeUi({ confirm: true });
+      const pulled = await TOOLS.git_pull.run({}, pullUi);
+      t.includes(pulled, "git pull OK");
+      t.eq(pullUi.confirms[0].q, "Récupérer et intégrer les commits distants (git pull) ?");
+      t.eq(fs.readFileSync(path.join(work, "b.txt"), "utf8"), "deux\n", "le fichier du dépôt distant est récupéré");
+      fs.writeFileSync(path.join(work, "a.txt"), "modifié\n");
+      const again = await TOOLS.git_push.run({}, makeUi({ confirm: true }));
+      t.includes(again, "git push OK vers origin/main");
+      t.includes(again, "Modifications non commitées non envoyées");
+      // Deux dépôts distants : la confirmation doit annoncer le vrai suivi (upstream), pas origin.
+      const upstream = path.join(base, "upstream.git");
+      git(base, ["init", "--bare", upstream]);
+      git(work, ["remote", "add", "upstream", upstream]);
+      git(work, ["push", "-u", "upstream", "main"]);
+      const originBefore = git(remote, ["rev-parse", "refs/heads/main"]).trim();
+      fs.writeFileSync(path.join(work, "c.txt"), "trois\n");
+      git(work, ["add", "c.txt"]);
+      git(work, ["commit", "-m", "trois"]);
+      const upUi = makeUi({ confirm: true });
+      const upRes = await TOOLS.git_push.run({}, upUi);
+      t.includes(upUi.confirms[0].q, "upstream/main", "la confirmation annonce la branche de suivi");
+      t.includes(upRes, "git push OK vers upstream/main");
+      t.eq(git(upstream, ["rev-parse", "refs/heads/main"]).trim(), git(work, ["rev-parse", "HEAD"]).trim(), "le commit part vers upstream");
+      t.eq(git(remote, ["rev-parse", "refs/heads/main"]).trim(), originBefore, "origin ne reçoit pas ce commit");
+      // git_pull avec seulement remote : récupère la branche courante même sans suivi.
+      git(other, ["checkout", "-b", "solo", "origin/main"]);
+      fs.writeFileSync(path.join(other, "e.txt"), "cinq\n");
+      git(other, ["add", "e.txt"]);
+      git(other, ["commit", "-m", "solo"]);
+      git(other, ["push", "origin", "solo"]);
+      git(work, ["checkout", "-b", "solo", "origin/main"]);
+      const remoteOnly = await TOOLS.git_pull.run({ remote: "origin" }, makeUi({ confirm: true }));
+      t.includes(remoteOnly, "git pull OK");
+      t.eq(fs.readFileSync(path.join(work, "e.txt"), "utf8"), "cinq\n", "pull avec seulement remote récupère la branche courante");
+    } finally { process.chdir(prev); }
+  });
+
+  test("git_pull et git_push valident dépôt, arguments et absence de distant", async (t) => {
+    const prev = process.cwd();
+    const dir = t.tmpDir("gitnone");
+    try {
+      process.chdir(dir);
+      t.includes(await TOOLS.git_pull.run({}, makeUi({ confirm: true })), "Pas un dépôt Git");
+      t.includes(await TOOLS.git_push.run({}, makeUi({ confirm: true })), "Pas un dépôt Git");
+      const repo = t.tmpDir("gitbad");
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, encoding: "utf8", stdio: "pipe" });
+      process.chdir(repo);
+      t.includes(await TOOLS.git_push.run({ branch: "--force" }, makeUi({ confirm: true })), "invalide", "option injectée refusée");
+      t.includes(await TOOLS.git_push.run({ remote: "origin;rm -rf /" }, makeUi({ confirm: true })), "invalide", "nom de distant invalide");
+      t.includes(await TOOLS.git_pull.run({ branch: "../x" }, makeUi({ confirm: true })), "invalide", "branche invalide");
+      t.includes(await TOOLS.git_push.run({}, makeUi({ confirm: true })), "Aucun dépôt distant configuré");
+      t.includes(await TOOLS.git_pull.run({}, makeUi({ confirm: true })), "Aucun dépôt distant configuré");
+      const src = fs.readFileSync(path.join(ROOT, "src", "backend.js"), "utf8");
+      t.ok(!/"--force"/.test(src.slice(src.indexOf("git_push:"), src.indexOf("search: {\n    desc"))), "git_push n'utilise jamais --force");
+      t.includes(src, "GCM_INTERACTIVE", "pas d'invite bloquante de Git Credential Manager");
+      t.includes(src, "BatchMode=yes", "pas d'invite SSH bloquante");
+    } finally { process.chdir(prev); }
   });
 
   test("open_file demande confirmation avant d'ouvrir", async (t) => {

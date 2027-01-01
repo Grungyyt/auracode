@@ -6,7 +6,7 @@ const path = require("path");
 const readline = require("readline");
 const crypto = require("crypto");
 const net = require("net");
-const { exec, execSync, spawn } = require("child_process");
+const { exec, execFile, execSync, spawn } = require("child_process");
 const https = require("https");
 const http = require("http");
 
