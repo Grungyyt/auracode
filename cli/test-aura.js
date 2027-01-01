@@ -1690,7 +1690,7 @@ group("plugins (/skills)", () => {
     const parsed = skillsCatalogParse(cat, "https://ai.vth-mc.fr/auracode/skills/catalog.json");
     t.eq(parsed.length, cat.plugins.length, "catalogue réel accepté par le backend");
     t.eq(parsed[0].url, "https://ai.vth-mc.fr/auracode/skills/" + parsed[0].id + ".md");
-    const page = fs.readFileSync(path.join(REPO, "site", "ia-vthgroup", "app", "auracode", "skills", "page.tsx"), "utf8");
+    const page = fs.readFileSync(path.join(REPO, "site", "ia-vthgroup", "auracode", "skills", "page.tsx"), "utf8");
     t.includes(page, "/auracode/skills/catalog.json", "page : catalogue local");
     t.includes(page, "/skills install", "page : commande d'installation");
   });

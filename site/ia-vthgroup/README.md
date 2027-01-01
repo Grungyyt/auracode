@@ -4,7 +4,7 @@ Fichiers prêts pour le dépôt `https://github.com/Grungyyt/ia-vthgroup` (page 
 
 ## À copier dans le dépôt du site
 
-1. `app/auracode/skills/page.tsx` → `app/auracode/skills/page.tsx`
+1. `auracode/skills/page.tsx` → `app/auracode/skills/page.tsx`
    (ou `src/app/auracode/skills/page.tsx` si le site utilise un dossier `src/app`).
 2. Tout le dossier `public/auracode/skills/` (catalogue `catalog.json` + les 10 plugins `.md`) → `public/auracode/skills/`.
 
