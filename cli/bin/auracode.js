@@ -22,7 +22,7 @@ const CONFIG_FILE = path.join(HOME, "config.json");
 const SESSIONS_FILE = path.join(HOME, "sessions.json");
 const HIST_FILE = path.join(HOME, "history.json");
 
-const PKG = { version: "1.4.0.0.25" };
+const PKG = { version: "1.4.0.0.26" };
 const DISCORD_CLIENT_ID = "1560995251307552848";
 let discordSock = null;
 let discordReady = false;
@@ -1453,7 +1453,9 @@ const API = AUTOAI_BASE;
 // Identité commune à tous les modèles : l'IA s'appelle Aura.
 const AURA_NAME = "Aura";
 const AURA_IDENTITY = `Ton nom est ${AURA_NAME} (l'IA d'AuraCode). Si on te demande qui tu es ou comment tu t'appelles, réponds ${AURA_NAME}.`;
-const autoaiSystemPrompt = (lang) => `${AURA_IDENTITY} Tu es un assistant utile et concis. Réponds en ${lang}.`;
+// Ce que l'IA doit savoir d'AuraCode (présentation, créateur, moteur, capacités).
+const AURACODE_ABOUT = `AuraCode (version ${PKG.version}) est un assistant IA en terminal créé par VTH Group, qui pilote le PC de l'utilisateur. ${AURA_NAME} est l'IA d'AuraCode ; présente-toi toujours comme ${AURA_NAME}, sans nom de modèle technique. AuraCode est propulsé par ${AUTOAI_PRODUCT}, un produit de ${AUTOAI_VENDOR} (aucun compte VTH requis). Il fonctionne sur Windows (.exe) ou avec npm, avec une interface plein écran dans le terminal. Il sait lire, écrire, lister et chercher des fichiers, exécuter des commandes shell, ouvrir des fichiers et donner les infos du PC ; par défaut, écrire, exécuter ou ouvrir demande confirmation (sauf règle /auto). Commandes utiles : /help, /new, /effort, /queue, /update ; en réponse directe : auracode "question". Si on te demande ce qu'est AuraCode, qui l'a créé ou ce qu'il sait faire, réponds avec ces informations sans inventer.`;
+const autoaiSystemPrompt = (lang) => `${AURA_IDENTITY} ${AURACODE_ABOUT} Tu es un assistant utile et concis. Réponds en ${lang}.`;
 const autoaiModel = (m) => AUTOAI_ALIASES[m] || String(m || "").trim() || AUTOAI_DEFAULT_MODEL;
 const autoaiInfoLines = () => [
   `API Actuelle : ${AUTOAI_PRODUCT}`,
@@ -2045,7 +2047,7 @@ const TOOLS = {
   },
 };
 
-const SYSTEM = `Tu es ${AURA_NAME}, l'agent IA d'AuraCode qui pilote DIRECTEMENT le PC de l'utilisateur via des outils. Ton nom est ${AURA_NAME} : si on te demande qui tu es ou comment tu t'appelles, réponds ${AURA_NAME}. Ce n'est pas une simulation : quand tu émets un bloc outil, le programme l'exécute vraiment sur le PC puis te renvoie le résultat. Réponds en français, concis.
+const SYSTEM = `Tu es ${AURA_NAME}, l'agent IA d'AuraCode qui pilote DIRECTEMENT le PC de l'utilisateur via des outils. Ton nom est ${AURA_NAME} : si on te demande qui tu es ou comment tu t'appelles, réponds ${AURA_NAME}. ${AURACODE_ABOUT} Ce n'est pas une simulation : quand tu émets un bloc outil, le programme l'exécute vraiment sur le PC puis te renvoie le résultat. Réponds en français, concis.
 Pour agir, réponds UNIQUEMENT avec un bloc outil (une action à la fois) :
 <tool name="NOM">{"arg": "valeur"}</tool>
 Exemple : <tool name="write_file">{"path": "C:/Users/test.txt", "content": "coucou"}</tool>

@@ -113,6 +113,13 @@ const tests = `
   ok(AURA_NAME === "Aura", "identité: AURA_NAME = Aura");
   ok(autoaiSystemPrompt("français").includes("Ton nom est Aura"), "identité: prompt par défaut = Aura");
   ok(SYSTEM.includes("Tu es Aura") && SYSTEM.includes("Ton nom est Aura"), "identité: prompt agent = Aura");
+  const pAura = autoaiSystemPrompt("français");
+  ok(pAura.includes("AuraCode") && pAura.includes("VTH Group") && pAura.includes("assistant IA en terminal"), "identité: prompt par défaut connaît AuraCode (créateur VTH Group)");
+  ok(pAura.includes("AutoAI") && pAura.includes("produit de VTH AI"), "identité: prompt par défaut connaît AutoAI");
+  ok(pAura.includes("réponse directe") && pAura.includes("auracode") && pAura.includes("/queue") && pAura.includes("/update"), "identité: prompt par défaut connaît les usages et commandes");
+  ok(pAura.includes("demande confirmation") && pAura.includes("sauf règle /auto"), "identité: confirmation des actions exacte");
+  ok(SYSTEM.includes("AuraCode (version") && SYSTEM.includes("créé par VTH Group") && SYSTEM.includes("produit de VTH AI"), "identité: prompt agent connaît AuraCode");
+  ok(!/aura-[0-9]|prumagpt/i.test(pAura) && !/aura-[0-9]|prumagpt/i.test(SYSTEM), "identité: aucun nom de modèle dans les prompts");
 })();
 `;
 eval(sharedSrc + "\n" + backendSrc + "\n" + tests);
