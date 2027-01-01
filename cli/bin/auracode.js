@@ -22,7 +22,7 @@ const CONFIG_FILE = path.join(HOME, "config.json");
 const SESSIONS_FILE = path.join(HOME, "sessions.json");
 const HIST_FILE = path.join(HOME, "history.json");
 
-const PKG = { version: "27.1.0.0.27" };
+const PKG = { version: "27.1.0.0.28" };
 const DISCORD_CLIENT_ID = "1560995251307552848";
 let discordSock = null;
 let discordReady = false;
@@ -3077,7 +3077,7 @@ const COMMANDS = [
   { name: "/effort", desc: "Voir / changer l'effort", values: ["low", "middle", "high", "xhigh"] },
   { name: "/lang", desc: "Langue des réponses", values: ["fr", "en"] },
   { name: "/theme", desc: "Thème de couleur", values: ["pastel", "sunset", "ocean", "mono", "opencode"] },
-  { name: "/sessions", desc: "Panneau des conversations" },
+  { name: "/sessions", desc: "Changer de conversation (Entrée ouvrir)" },
   { name: "/account", desc: "Panneau de session (F3)" },
   { name: "/retry", desc: "Relancer la dernière réponse" },
   { name: "/compact", desc: "Garder les N derniers blocs (/compact 20)" },
@@ -3635,15 +3635,70 @@ class Screen {
     return restored;
   }
 
+  // Active une session : enregistre l'id, reprend son modèle (et la config) puis son affichage.
+  applySession(sid, list) {
+    const id = String(sid || "").trim();
+    if (!id) return { found: null, restored: [] };
+    setSessionId(id);
+    const found = (Array.isArray(list) ? list : []).find((s) => s && s.session_id === id) || null;
+    if (found && found.model) {
+      this.state.model = found.model;
+      try {
+        const c = loadJson(CONFIG_FILE, {});
+        c.model = this.state.model; c.effort = this.state.effort;
+        c.lang = this.state.lang; c.theme = this.state.theme;
+        saveJson(CONFIG_FILE, c);
+      } catch { /* ignore */ }
+    }
+    const restored = this.loadConversationHistory(id);
+    return { found, restored };
+  }
+
   async switchSession(i) {
     const s = this.sessionsCache[i];
     if (!s || !s.session_id) return;
-    setSessionId(s.session_id);
-    if (s.model) this.state.model = s.model;
-    const restored = this.loadConversationHistory(s.session_id);
+    const { restored } = this.applySession(s.session_id, this.sessionsCache);
     this.sys(`Session : ${String(s.session_id).slice(0, 8)}${restored.length ? ` • ${restored.length} messages` : ""}`);
     await this.refreshQuota();
     this.render();
+  }
+
+  // Liste des conversations locales (la plus récente en premier) : ↑↓ + Entrée
+  // change de chat, la frappe filtre par titre ou par identifiant.
+  async openSessionsPicker() {
+    let all = [];
+    try {
+      const d = await api("/api/sessions", null, this.state.key, "GET");
+      all = d && Array.isArray(d.sessions) ? d.sessions : [];
+    } catch (e) { this.sys("Erreur : " + e.message); return; }
+    const list = all.slice().reverse();
+    if (!list.length) { this.sys("Aucune conversation. Tape /new pour commencer."); return; }
+    const cur = getSessionId();
+    const cleanTitle = (v) => String(v || "conversation").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim() || "conversation";
+    const cut = (v, max) => { const chars = Array.from(v); return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : v; };
+    const items = list.map((s) => {
+      const id = String(s.session_id || "");
+      const short = cut(cleanTitle(s.title), 26);
+      const n = Math.max(0, Number(s.messages_used) || 0);
+      return { label: `${id === cur ? "● " : "  "}${short} — ${id.slice(0, 8)} • ${n} msg${n > 1 ? "s" : ""}`, value: id };
+    });
+    items.push({ label: "＋ Nouvelle conversation", value: "__new" });
+    this.openModal("Conversations — Entrée ouvrir", items, async (v) => {
+      if (!v) { this.render(); return; }
+      try {
+        try { if (typeof this.persist === "function") this.persist(); } catch { /* ignore */ }
+        if (v === "__new") {
+          const id = await newSession(this.state.key, this.state.model);
+          this.resetConversationView();
+          this.sys("Nouvelle conversation : " + String(id).slice(0, 8));
+        } else {
+          const { found, restored } = this.applySession(v, list);
+          this.sys(`Conversation : ${String(v).slice(0, 8)}${found && found.title ? " • " + cut(cleanTitle(found.title), 40) : ""}${restored.length ? ` • ${restored.length} messages` : ""}`);
+        }
+        await this.refreshQuota();
+        this.render();
+      } catch (e) { this.sys("Erreur : " + e.message); }
+    }, true);
   }
 
   sidebarRows(h) {
@@ -3944,10 +3999,16 @@ class Screen {
           : P.dim + txt + P.reset;
         mRows.push(P.dim + "│ " + P.reset + colored + " ".repeat(Math.max(0, iw - txt.length)) + P.dim + " │" + P.reset);
       });
+      if (!mItems.length) {
+        const txt = ("  " + (this.modal.filterable ? "Aucune correspondance" : "Aucun élément")).slice(0, iw);
+        mRows.push(P.dim + "│ " + P.reset + P.dim + txt + " ".repeat(Math.max(0, iw - txt.length)) + P.reset + P.dim + " │" + P.reset);
+      }
       // Le compteur x/y reste toujours visible : on raccourcit le reste du pied avant lui.
-      const fpieces = [`${kbd("↑↓")} choisir`, `${kbd("Entrée")} valider`, `${kbd("Échap")} fermer`];
-      if (this.modal.filterable) fpieces.push(this.modal.filter ? `filtre : ${this.modal.filter}` : "taper pour filtrer");
-      let baseFoot = fpieces.join("   ");
+      // Modale filtrable : le filtre passe en premier et le pied est compact pour rester lisible.
+      const fpieces = this.modal.filterable
+        ? [this.modal.filter ? `filtre : ${this.modal.filter}` : "taper pour filtrer", `${kbd("↑↓")}choisir`, `${kbd("Entrée")}valider`, `${kbd("Échap")}fermer`]
+        : [`${kbd("↑↓")} choisir`, `${kbd("Entrée")} valider`, `${kbd("Échap")} fermer`];
+      let baseFoot = fpieces.join(this.modal.filterable ? "" : "   ");
       const posTxt = list.length > windowH ? `${this.modal.sel + 1}/${list.length}` : "";
       const posLen = stripAnsi(posTxt).length;
       let foot;
@@ -4286,6 +4347,7 @@ class Screen {
       if (key.name === "up") { this.modal.sel = (this.modal.sel - 1 + n) % n; this.render(); return; }
       if (key.name === "down") { this.modal.sel = (this.modal.sel + 1) % n; this.render(); return; }
       if (key.name === "return" || key.name === "tab") {
+        if (!list.length) { this.render(); return; }
         const it = list[Math.min(this.modal.sel, list.length - 1)];
         const cb = this.modal.onPick;
         this.modal = null;
@@ -4643,7 +4705,9 @@ async function runTUI(state, updateAvailable) {
           return;
         }
         case "sessions": {
-          await screen.toggleSidebar();
+          const mode = String(arg || "").toLowerCase();
+          if (mode === "panel" || mode === "panneau") { await screen.toggleSidebar(); return; }
+          await screen.openSessionsPicker();
           return;
         }
         case "account": {
@@ -5551,11 +5615,9 @@ async function runTUI(state, updateAvailable) {
           const s = list[list.length - pick];
           if (!s) { screen.sys(`Numéro hors plage (1 = dernière, max ${list.length}).`); return; }
           try {
-            setSessionId(s.session_id);
-            if (s.model) { state.model = s.model; saveCfg(); }
-            const restored = screen.loadConversationHistory(s.session_id);
+            const { found, restored } = screen.applySession(s.session_id, list);
             await screen.refreshQuota();
-            screen.sys(`Reprise : ${String(s.session_id).slice(0, 8)}${s.title ? " • " + String(s.title).slice(0, 40) : ""}${restored.length ? ` (${restored.length} messages)` : ""}`);
+            screen.sys(`Reprise : ${String(s.session_id).slice(0, 8)}${found && found.title ? " • " + String(found.title).slice(0, 40) : ""}${restored.length ? ` (${restored.length} messages)` : ""}`);
             screen.render();
           } catch (e) { screen.sys("Erreur : " + e.message); }
           return;
@@ -6225,33 +6287,7 @@ async function runTUI(state, updateAvailable) {
           return;
         }
         case "conv": {
-          let list = [];
-          try {
-            const d = await api("/api/sessions", null, state.key, "GET");
-            list = (d.sessions || []).slice(-12).reverse();
-          } catch (e) { screen.sys("Erreur : " + e.message); return; }
-          if (!list.length) { screen.sys("Aucune conversation. /new pour commencer."); return; }
-          screen.openModal("Conversations", [
-            ...list.map((s) => ({ label: `${String(s.title || "conversation").slice(0, 35)} — ${String(s.session_id).slice(0, 8)} • ${s.messages_used || 0} msgs`, value: s.session_id })),
-            { label: "＋ Nouvelle conversation", value: "__new" },
-          ], async (v) => {
-            if (!v) { screen.render(); return; }
-            try {
-              if (v === "__new") {
-                const id = await newSession(state.key, state.model);
-                screen.resetConversationView();
-                screen.sys("Nouvelle conversation : " + String(id).slice(0, 8));
-              } else {
-                setSessionId(v);
-                const found = list.find((s) => s.session_id === v);
-                if (found && found.model) { state.model = found.model; saveCfg(); }
-                const restored = screen.loadConversationHistory(v);
-                screen.sys(`Conversation : ${String(v).slice(0, 8)}${restored.length ? ` • ${restored.length} messages` : ""}`);
-              }
-              await screen.refreshQuota();
-              screen.render();
-            } catch (e) { screen.sys("Erreur : " + e.message); }
-          });
+          await screen.openSessionsPicker();
           return;
         }
         case "review": {

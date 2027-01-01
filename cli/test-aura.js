@@ -68,7 +68,7 @@ const EXPORTS = [
   "cmpVer", "stripAnsi", "wrapText", "wrapRows", "mdInline", "truncVis", "vbar", "calcExpr", "parseDur",
   "exportTxt", "exportHtml", "findMatches", "fmtSize", "loadJson", "saveJson",
   "notifClean", "extractQuestion", "replyAsksQuestion", "notifTerminalSeq", "notifCommand", "sendNotification", "notifyTaskDone", "notifyTurnEnd", "notifyQuestion",
-  "Screen", "COMMANDS", "handleBusyCommand",
+  "Screen", "COMMANDS", "handleBusyCommand", "CONFIG_FILE",
 ];
 function loadApp(opts = {}) {
   const parts = opts.parts || ["shared.js", "backend.js", "ui.js"];
@@ -96,7 +96,7 @@ const {
   cmpVer, stripAnsi, wrapText, wrapRows, mdInline, truncVis, vbar, calcExpr, parseDur,
   exportTxt, exportHtml, findMatches, fmtSize, loadJson, saveJson,
   notifClean, extractQuestion, replyAsksQuestion, notifTerminalSeq, notifCommand, sendNotification, notifyTaskDone, notifyTurnEnd, notifyQuestion,
-  Screen, COMMANDS, handleBusyCommand,
+  Screen, COMMANDS, handleBusyCommand, CONFIG_FILE,
 } = app;
 
 // ---------- Petits helpers de test ----------
@@ -1020,6 +1020,90 @@ group("interface terminal (Screen)", () => {
     small.apiPanel = true;
     const o = await renderPlain(t, small);
     t.ok(frameLines(o).every((l) => l.length <= 40), "panneau API tient en 40 colonnes");
+  });
+
+  test("/sessions : la modale change de conversation, filtre et crée une conversation vide", async (t) => {
+    {
+      const sidA = "conv-pick-a-" + Date.now();
+      const sidB = "conv-pick-b-" + Date.now();
+      const sessFile = path.join(HOME, "sessions.json");
+      const prevSess = fs.existsSync(sessFile) ? fs.readFileSync(sessFile) : null;
+      const sidC = "conv-pick-z-" + Date.now();
+      const convFile = CONVERSATIONS_FILE;
+      const prevConv = fs.existsSync(convFile) ? fs.readFileSync(convFile) : null;
+      const cfgFile = CONFIG_FILE;
+      const prevCfg = fs.existsSync(cfgFile) ? fs.readFileSync(cfgFile) : null;
+      try {
+        localConversationSave(sidA, [{ role: "user", text: "question A" }, { role: "assistant", text: "réponse A", full: "réponse A" }], { model: "prumagpt-5.6" });
+        localConversationSave(sidB, [{ role: "user", text: "question B" }, { role: "assistant", text: "réponse B", full: "réponse B" }], { model: "prumagpt-5.6" });
+        localConversationSave(sidC, [{ role: "user", text: "question C" }, { role: "assistant", text: "réponse C", full: "réponse C" }], { model: "prumagpt-5.6", title: "\x1b[31m" + "a".repeat(24) + "😀 fin\x1b[0m" });
+        const s = makeScreen(t, { cols: 100, rows: 30 });
+        setSessionId(sidA);
+        let persisted = 0;
+        s.persist = () => { persisted++; };
+        await t.captureStdout(() => s.openSessionsPicker());
+        t.ok(s.modal, "modale ouverte");
+        t.includes(s.modal.title, "Conversations");
+        t.deepEq(s.sessionsCache, [], "la modale ne touche pas au cache du panneau latéral");
+        let items = s.modalItems();
+        const a = items.find((it) => it.value === sidA);
+        const b = items.find((it) => it.value === sidB);
+        const c = items.find((it) => it.value === sidC);
+        t.ok(a && a.label.startsWith("● "), "conversation active marquée");
+        t.ok(b && b.label.includes("question B"), "titre visible dans la liste");
+        t.ok(items.findIndex((it) => it.value === sidB) < items.findIndex((it) => it.value === sidA), "la plus récente en premier");
+        const loneSurrogate = (v) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(v);
+        t.ok(c && !c.label.includes("[31m") && !loneSurrogate(c.label) && c.label.includes("😀"), "titre ANSI et emoji tronqué proprement");
+        t.eq(items[items.length - 1].value, "__new", "choix Nouvelle conversation en dernier");
+        const out = await renderPlain(t, s);
+        t.includes(out, "question B");
+        t.includes(out, "taper pour filtrer");
+        await t.captureStdout(() => { for (const ch of "zzzz") s.handleKey(ch, {}); });
+        t.eq(s.modalItems().length, 0, "filtre sans résultat");
+        t.includes(await renderPlain(t, s), "Aucune correspondance");
+        await t.captureStdout(() => s.handleKey("", { name: "return" }));
+        t.ok(s.modal, "Entrée sur un filtre vide garde la modale ouverte");
+        t.eq(getSessionId(), sidA);
+        await t.captureStdout(() => s.handleKey("", { name: "escape" }));
+        t.ok(s.modal && s.modal.filter === "", "Échap efface d'abord le filtre");
+        await t.captureStdout(() => { for (const ch of "question B") s.handleKey(ch, {}); });
+        t.eq(s.modalItems().length, 1, "filtre sur le titre");
+        t.eq(s.modalItems()[0].value, sidB);
+        await t.captureStdout(async () => {
+          s.handleKey("", { name: "return" });
+          await new Promise((r) => setTimeout(r, 30));
+        });
+        t.eq(s.modal, null, "modale fermée après Entrée");
+        t.eq(persisted, 1, "conversation en cours sauvegardée avant de changer");
+        t.eq(getSessionId(), sidB, "session active changée");
+        t.eq(s.state.model, "prumagpt-5.6");
+        t.eq(loadJson(CONFIG_FILE, {}).model, "prumagpt-5.6", "modèle enregistré dans la config");
+        const texts = s.messages.map((m) => m.text || m.full);
+        t.includes(texts, "question B");
+        t.ok(!texts.includes("question A"), "messages de l'ancienne conversation remplacés");
+        t.ok(s.messages.some((m) => m.role === "system" && m.text.includes("Conversation :")), "confirmation affichée");
+        const keepCache = [{ session_id: sidA, model: null }, { session_id: sidB, model: "prumagpt-5.6" }];
+        s.sessionsCache = keepCache;
+        await t.captureStdout(() => s.openSessionsPicker());
+        t.deepEq(s.sessionsCache, keepCache, "cache du panneau latéral intact après la modale");
+        items = s.modalItems();
+        t.ok((items.find((it) => it.value === sidB) || {}).label.startsWith("● "), "nouvelle conversation active marquée");
+        s.modal.sel = items.length - 1;
+        await t.captureStdout(async () => {
+          s.handleKey("", { name: "return" });
+          await new Promise((r) => setTimeout(r, 30));
+        });
+        t.ok(getSessionId() && getSessionId() !== sidB, "nouvelle session créée");
+        t.eq(s.messages.filter((m) => m.role !== "system").length, 0, "écran vidé (hors confirmation)");
+        t.ok(s.messages.some((m) => m.role === "system" && m.text.includes("Nouvelle conversation")), "confirmation affichée");
+        t.eq(s.lastPrompt, null);
+        t.ok(persisted >= 2, "conversation B sauvegardée avant /new");
+      } finally {
+        if (prevSess == null) { try { fs.unlinkSync(sessFile); } catch { /* ignore */ } } else fs.writeFileSync(sessFile, prevSess);
+        if (prevConv == null) { try { fs.unlinkSync(convFile); } catch { /* ignore */ } } else fs.writeFileSync(convFile, prevConv);
+        if (prevCfg == null) { try { fs.unlinkSync(cfgFile); } catch { /* ignore */ } } else fs.writeFileSync(cfgFile, prevCfg);
+      }
+    }
   });
 
   test("saisie : complétion, historique et retour à la ligne", async (t) => {

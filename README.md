@@ -40,7 +40,7 @@ Dans l'interface : `/new` `/effort` `/quota` `/image` `/copy` `/export` `/theme`
 
 ## Conversations sauvegardées
 
-Les conversations sont enregistrées sur ton PC dans `~/.auracode/conversations.json`. Quand tu relances `auracode` dans le même dossier, Aura reprend la dernière conversation avec ses messages. `/conv` (ou Ctrl+O), `/sessions` et `/resume` ouvrent une conversation enregistrée. `/new` démarre une conversation vide et `/clear` efface l'écran et la mémoire locale de la conversation affichée. Les 40 dernières conversations sont conservées.
+Les conversations sont enregistrées sur ton PC dans `~/.auracode/conversations.json`. Quand tu relances `auracode` dans le même dossier, Aura reprend la dernière conversation avec ses messages. `/sessions` (ou `/conv`, ou Ctrl+O) ouvre la liste des conversations : choisis avec ↑↓, tape un mot pour filtrer, puis Entrée ouvre la conversation ou en crée une nouvelle. `/sessions panel` affiche le panneau latéral (Alt+n pour changer). `/resume [n]` reprend directement la n-ième conversation. `/new` démarre une conversation vide et `/clear` efface l'écran et la mémoire locale de la conversation affichée. Les 40 dernières conversations sont conservées.
 
 ## Plugins (`/skills`)
 

@@ -237,7 +237,9 @@ async function runTUI(state, updateAvailable) {
           return;
         }
         case "sessions": {
-          await screen.toggleSidebar();
+          const mode = String(arg || "").toLowerCase();
+          if (mode === "panel" || mode === "panneau") { await screen.toggleSidebar(); return; }
+          await screen.openSessionsPicker();
           return;
         }
         case "account": {
@@ -1145,11 +1147,9 @@ async function runTUI(state, updateAvailable) {
           const s = list[list.length - pick];
           if (!s) { screen.sys(`Numéro hors plage (1 = dernière, max ${list.length}).`); return; }
           try {
-            setSessionId(s.session_id);
-            if (s.model) { state.model = s.model; saveCfg(); }
-            const restored = screen.loadConversationHistory(s.session_id);
+            const { found, restored } = screen.applySession(s.session_id, list);
             await screen.refreshQuota();
-            screen.sys(`Reprise : ${String(s.session_id).slice(0, 8)}${s.title ? " • " + String(s.title).slice(0, 40) : ""}${restored.length ? ` (${restored.length} messages)` : ""}`);
+            screen.sys(`Reprise : ${String(s.session_id).slice(0, 8)}${found && found.title ? " • " + String(found.title).slice(0, 40) : ""}${restored.length ? ` (${restored.length} messages)` : ""}`);
             screen.render();
           } catch (e) { screen.sys("Erreur : " + e.message); }
           return;
@@ -1819,33 +1819,7 @@ async function runTUI(state, updateAvailable) {
           return;
         }
         case "conv": {
-          let list = [];
-          try {
-            const d = await api("/api/sessions", null, state.key, "GET");
-            list = (d.sessions || []).slice(-12).reverse();
-          } catch (e) { screen.sys("Erreur : " + e.message); return; }
-          if (!list.length) { screen.sys("Aucune conversation. /new pour commencer."); return; }
-          screen.openModal("Conversations", [
-            ...list.map((s) => ({ label: `${String(s.title || "conversation").slice(0, 35)} — ${String(s.session_id).slice(0, 8)} • ${s.messages_used || 0} msgs`, value: s.session_id })),
-            { label: "＋ Nouvelle conversation", value: "__new" },
-          ], async (v) => {
-            if (!v) { screen.render(); return; }
-            try {
-              if (v === "__new") {
-                const id = await newSession(state.key, state.model);
-                screen.resetConversationView();
-                screen.sys("Nouvelle conversation : " + String(id).slice(0, 8));
-              } else {
-                setSessionId(v);
-                const found = list.find((s) => s.session_id === v);
-                if (found && found.model) { state.model = found.model; saveCfg(); }
-                const restored = screen.loadConversationHistory(v);
-                screen.sys(`Conversation : ${String(v).slice(0, 8)}${restored.length ? ` • ${restored.length} messages` : ""}`);
-              }
-              await screen.refreshQuota();
-              screen.render();
-            } catch (e) { screen.sys("Erreur : " + e.message); }
-          });
+          await screen.openSessionsPicker();
           return;
         }
         case "review": {
