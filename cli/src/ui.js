@@ -392,6 +392,17 @@ const COMMANDS = [
   { name: "/exit", desc: "Quitter" },
 ];
 
+// Commande traitée tout de suite même quand Aura travaille (le reste va dans la file).
+function handleBusyCommand(screen, line) {
+  if (/^\/queue\s+(clear|vider|vide|reset)\s*$/i.test(line)) {
+    const n = screen.queue.length;
+    screen.queue = [];
+    screen.sys(n ? `File d'attente vidée (${n}).` : "File d'attente déjà vide.");
+    return true;
+  }
+  return false;
+}
+
 class Screen {
   constructor(state, updateAvailable) {
     this.state = state;
@@ -866,8 +877,13 @@ class Screen {
           rowsO.push(border + "│ " + P.reset + fmt(padEnd(wl)) + border + " │" + P.reset);
         }
       }
-      rowsV.push(bot, "");
-      rowsO.push(border + bot + P.reset, "");
+      // Un bloc de code en fin de bulle ferme déjà le cadre (w.end) : pas de double bordure.
+      if (!(wrapped.length && wrapped[wrapped.length - 1].end)) {
+        rowsV.push(bot);
+        rowsO.push(border + bot + P.reset);
+      }
+      rowsV.push("");
+      rowsO.push("");
       if (m.meta && !mine) {
         const meta = `${m.time || ""} · ${(m.meta.ms || 0).toFixed(1)}s · ~${m.meta.tok || 0} tok`;
         rowsV.push("  " + meta, "");
@@ -942,11 +958,22 @@ class Screen {
           : P.dim + txt + P.reset;
         mRows.push(P.dim + "│ " + P.reset + colored + " ".repeat(Math.max(0, iw - txt.length)) + P.dim + " │" + P.reset);
       });
+      // Le compteur x/y reste toujours visible : on raccourcit le reste du pied avant lui.
       const fpieces = [`${kbd("↑↓")} choisir`, `${kbd("Entrée")} valider`, `${kbd("Échap")} fermer`];
       if (this.modal.filterable) fpieces.push(this.modal.filter ? `filtre : ${this.modal.filter}` : "taper pour filtrer");
-      if (list.length > windowH) fpieces.push(`${this.modal.sel + 1}/${list.length}`);
-      let foot = fpieces.join("   ");
-      if (stripAnsi(foot).length > iw) foot = truncVis(foot, iw);
+      let baseFoot = fpieces.join("   ");
+      const posTxt = list.length > windowH ? `${this.modal.sel + 1}/${list.length}` : "";
+      const posLen = stripAnsi(posTxt).length;
+      let foot;
+      if (posTxt && posLen <= iw) {
+        const sepLen = iw >= posLen + 3 ? 3 : 0;
+        const limit = Math.max(0, iw - posLen - sepLen);
+        if (stripAnsi(baseFoot).length > limit) baseFoot = truncVis(baseFoot, limit);
+        const baseLen = stripAnsi(baseFoot).length;
+        foot = baseLen ? baseFoot + (sepLen ? "   " : "") + posTxt : posTxt;
+      } else {
+        foot = stripAnsi(baseFoot).length > iw ? truncVis(baseFoot, iw) : baseFoot;
+      }
       const footPlain = stripAnsi(foot);
       const footPad = Math.max(0, Math.floor((iw - footPlain.length) / 2));
       mRows.push(P.dim + "├" + "─".repeat(mw - 2) + "┤" + P.reset);

@@ -1,127 +1,1108 @@
-// cli/test-aura.js — tests unitaires des helpers purs (shared + backend, sans TUI ni réseau).
-// Usage (depuis la racine du repo) : node cli/test-aura.js
+// cli/test-aura.js — suite de tests AuraCode (harnais maison, sans réseau réel).
+// Usage : node cli/test-aura.js [--filter mot] [--list] [--verbose] [--bail] [--timeout ms]
+"use strict";
 const fs = require("fs");
-const path = require("path");
 const os = require("os");
-const ROOT = __dirname;
-const sharedSrc = fs.readFileSync(path.join(ROOT, "src", "shared.js"), "utf8");
-const backendSrc = fs.readFileSync(path.join(ROOT, "src", "backend.js"), "utf8");
-let pass = 0, fail = 0;
-const ok = (cond, label) => {
-  if (cond) { pass++; console.log("  PASS " + label); }
-  else { fail++; console.log("  FAIL " + label); }
+const path = require("path");
+const { execFileSync } = require("child_process");
+const { createHarness, jsonResponse, textResponse } = require("./test/harness");
+
+const ROOT = __dirname; // dossier cli/
+const REPO = path.join(ROOT, "..");
+const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+
+// ---------- Options en ligne de commande ----------
+const argv = process.argv.slice(2);
+if (argv.includes("--help") || argv.includes("-h")) {
+  console.log(
+    "Usage : node cli/test-aura.js [options]\n" +
+    "  --filter mot   ne lance que les tests dont le nom contient mot\n" +
+    "  --list         liste les tests sans les lancer\n" +
+    "  --verbose      affiche le détail des piles d'erreurs\n" +
+    "  --bail         arrête au premier échec\n" +
+    "  --timeout ms   délai maximum par test (défaut : 15000)"
+  );
+  process.exit(0);
+}
+const argValue = (name) => {
+  const i = argv.indexOf(name);
+  if (i >= 0 && argv[i + 1] && !argv[i + 1].startsWith("--")) return argv[i + 1];
+  const eq = argv.find((a) => a.startsWith(name + "="));
+  return eq ? eq.slice(name.length + 1) : "";
 };
-const tests = `
-;(function runTests() {
-  // --- skillParse ---
-  const s1 = skillParse("# Ma Comp\\n> Fait des trucs\\ncorps ici");
-  ok(s1.name === "Ma Comp", "skillParse: nom via #");
-  ok(s1.desc === "Fait des trucs", "skillParse: desc via >");
-  const s2 = skillParse("juste une ligne");
-  ok(s2.name === "juste une ligne", "skillParse: repli première ligne");
+const harness = createHarness({
+  filter: argValue("--filter") || argValue("-k"),
+  bail: argv.includes("--bail"),
+  verbose: argv.includes("--verbose") || argv.includes("-v"),
+  list: argv.includes("--list"),
+  timeout: Number(argValue("--timeout")) || 15000,
+});
+const { group, test } = harness;
 
-  // --- listSkills ---
-  const skDir = fs.mkdtempSync(path.join(os.tmpdir(), "aura-sk-"));
-  fs.writeFileSync(path.join(skDir, "b.md"), "# Bee\\n> fait b\\nxxx");
-  fs.writeFileSync(path.join(skDir, "a.md"), "# Aye\\n> fait a\\nyyy");
-  fs.writeFileSync(path.join(skDir, "skip.txt"), "ignoré");
-  const sk = listSkills(skDir);
-  ok(sk.length === 2, "listSkills: 2 md (txt ignoré)");
-  ok(sk[0].id === "a" && sk[1].id === "b", "listSkills: triées par id");
-  ok(sk[0].desc === "fait a", "listSkills: desc lue");
+// ---------- Environnement isolé : jamais le ~/.auracode réel ----------
+const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), "auracode-suite-"));
+const FAKE_HOME = path.join(SANDBOX, "home");
+fs.mkdirSync(FAKE_HOME, { recursive: true });
+process.env.HOME = FAKE_HOME;
+process.env.USERPROFILE = FAKE_HOME;
+for (const k of ["AUTOAI_API_URL", "AURA_API", "AUTOAI_API_KEY"]) delete process.env[k];
+process.on("exit", () => { try { fs.rmSync(SANDBOX, { recursive: true, force: true }); } catch { /* ignore */ } });
 
-  // --- backupList ---
-  const bkRoot = fs.mkdtempSync(path.join(os.tmpdir(), "aura-bk-"));
-  const w = (name, time) => fs.writeFileSync(path.join(bkRoot, name),
-    JSON.stringify({ file: "/x/" + name, rel: name, time, session: "s", existed: true, content: "c" }));
-  w("old.bak.json", 1000);
-  w("new.bak.json", 2000);
-  fs.writeFileSync(path.join(bkRoot, "note.txt"), "ignoré");
-  const bl = backupList(bkRoot);
-  ok(bl.length === 2, "backupList: 2 backups (.txt ignoré)");
-  ok(bl[0].time === 2000 && bl[0].n === 1, "backupList: plus récent d'abord, n=1");
-  ok(bl[1].n === 2, "backupList: numérotation");
+// ---------- Chargement de l'application (vraies sources, sans main.js) ----------
+const srcPath = (p) => path.join(ROOT, "src", p);
+const readSrc = (p) => fs.readFileSync(srcPath(p), "utf8");
+const EXPORTS = [
+  "PKG", "HOME", "HIST_FILE", "API", "AUTOAI_PRODUCT", "AUTOAI_VENDOR", "AURA_NAME", "AURACODE_ABOUT", "SYSTEM",
+  "autoaiSystemPrompt", "autoaiInfoLines", "autoaiModel", "autoaiChat", "agentTurn",
+  "trimChatMessages", "wantsAction", "serializeTool", "extractTool",
+  "skillParse", "listSkills", "backupList", "snapshotFile", "sessionSpend",
+  "denyHit", "DENY_MSG", "formatAdminStats", "sandboxSpawnArgs", "unavailableText", "auraFile",
+  "checkUpdate", "selfUpdate", "localChatLoad", "localChatSave", "TOOLS",
+  "cmpVer", "stripAnsi", "wrapText", "wrapRows", "mdInline", "truncVis", "vbar", "calcExpr", "parseDur",
+  "exportTxt", "exportHtml", "findMatches", "fmtSize", "loadJson", "saveJson",
+  "Screen", "COMMANDS", "handleBusyCommand",
+];
+function loadApp(opts = {}) {
+  const parts = opts.parts || ["shared.js", "backend.js", "ui.js"];
+  let code = parts.map(readSrc).join("\n");
+  // Même injection que scripts/bundle.js : la version vient de cli/package.json.
+  code = code.replace(/const PKG = \{ version: "[^"]*" \};/, `const PKG = { version: "${pkg.version}" };`);
+  code += `\nreturn { ${(opts.exports || EXPORTS).join(", ")} };`;
+  const filename = opts.filename || path.join(SANDBOX, "virtual-auracode.js");
+  // new Function partage une seule portée, comme le bundle ; require/__filename restent fournis.
+  return new Function("require", "__filename", "__dirname", code)(require, filename, path.dirname(filename));
+}
+const app = loadApp();
+const {
+  PKG, HOME, API, AUTOAI_PRODUCT, AUTOAI_VENDOR, AURA_NAME, AURACODE_ABOUT, SYSTEM,
+  autoaiSystemPrompt, autoaiInfoLines, autoaiModel, autoaiChat, agentTurn,
+  trimChatMessages, wantsAction, serializeTool, extractTool,
+  skillParse, listSkills, backupList, snapshotFile, sessionSpend,
+  denyHit, DENY_MSG, formatAdminStats, sandboxSpawnArgs, unavailableText, auraFile,
+  checkUpdate, selfUpdate, localChatLoad, localChatSave, TOOLS,
+  cmpVer, stripAnsi, wrapText, wrapRows, mdInline, truncVis, vbar, calcExpr, parseDur,
+  exportTxt, exportHtml, findMatches, fmtSize,
+  Screen, COMMANDS, handleBusyCommand,
+} = app;
 
-  // --- snapshotFile ---
-  const snapRoot = fs.mkdtempSync(path.join(os.tmpdir(), "aura-sn-"));
-  const target = path.join(snapRoot, "doc.txt");
-  fs.writeFileSync(target, "v1");
-  const fp1 = snapshotFile(target, "sess1", snapRoot);
-  ok(typeof fp1 === "string" && fs.existsSync(fp1), "snapshotFile: backup créé");
-  const m1 = JSON.parse(fs.readFileSync(fp1, "utf8"));
-  ok(m1.existed === true && m1.content === "v1", "snapshotFile: contenu précédent gardé");
-  const fp2 = snapshotFile(path.join(snapRoot, "neuf.txt"), "sess1", snapRoot);
-  const m2 = JSON.parse(fs.readFileSync(fp2, "utf8"));
-  ok(m2.existed === false && m2.content === null, "snapshotFile: fichier nouveau marqué");
-  fs.mkdirSync(path.join(snapRoot, "sub"), { recursive: true });
-  for (let i = 0; i < 55; i++) fs.writeFileSync(path.join(snapRoot, "sub", "f" + i + ".bak.json"),
-    JSON.stringify({ file: target, rel: "doc.txt", time: 1000 + i, session: "s", existed: true, content: "v" + i }));
-  snapshotFile(target, "sess1", snapRoot);
-  ok(backupList(snapRoot).length === 50, "snapshotFile: prune à 50");
-
-  // --- sessionSpend (miroir barre de statut) ---
-  const msgs = [
-    { role: "user", text: "abcdefgh", meta: {} },
-    { role: "assistant", text: "x".repeat(40), meta: { tok: 25 } },
-    { role: "system", text: "y".repeat(100) },
-  ];
-  ok(sessionSpend(msgs) === 2 + 25, "sessionSpend: meta.tok sinon len/4, système ignoré");
-
-  // --- denyHit / DENY_MSG ---
-  ok(denyHit({ denied: { exec: true } }, "exec") === true, "denyHit: refus détecté");
-  ok(denyHit({}, "exec") === false, "denyHit: pas de règle");
-  ok(denyHit(null, "exec") === false, "denyHit: ui nul");
-  ok(String(DENY_MSG("exec")).includes("exec"), "DENY_MSG: nomme l'outil");
-
-  // --- formatAdminStats ---
-  const fake = { days: 14, totals: { requests: 100, tokens: 5000, errors: 2, users_active: 3, users_total: 5, locked_now: 1, avg_latency_ms: 42.5 }, per_model: [{ model: "aura-1.1", requests: 90, tokens: 4000, errors: 1 }], per_day: [{ day: "2026-10-11", requests: 10, tokens: 500, users: 2 }], top_users: [{ user_id: "vth:1", requests: 50, tokens: 3000, images: 2 }] };
-  const fs1 = formatAdminStats(fake);
-  ok(fs1.includes("100") && fs1.includes("aura-1.1"), "formatAdminStats: totaux + modele");
-  ok(fs1.includes("vth:1") && fs1.includes("2026-10-11"), "formatAdminStats: top + jours");
-  ok(typeof formatAdminStats(null) === "string", "formatAdminStats: robuste au vide");
-
-  // --- sandboxSpawnArgs ---
-  const sb = sandboxSpawnArgs();
-  ok(sb.launcher === "cmd.exe", "sandbox: launcher cmd.exe");
-  ok(sb.args[0] === "/c" && sb.args[1] === "start", "sandbox: start nouveau terminal");
-  ok(sb.args.includes("--sandbox") && sb.args.includes("/k"), "sandbox: flag + /k");
-  ok(sb.args.some((a) => String(a).includes("Sandbox")), "sandbox: titre fenetre");
-
-  // --- unavailableText ---
-  const u1 = unavailableText("aura-1.3");
-  ok(Array.isArray(u1) && u1.join(" ").includes("préparons Aura 1.3"), "unavailable: 1.3 annonce la préparation");
-  const u2 = unavailableText("aura-2");
-  ok(u2.join(" ").includes("préparons Aura 2"), "unavailable: Aura 2 annoncée");
-
-  // --- auraFile ---
-  ok(typeof auraFile() === "string", "auraFile: retourne une string (vide si absent)");
-
-  // --- AutoAI (produit de VTH AI) ---
-  const info = autoaiInfoLines();
-  ok(info.includes("API Actuelle : AutoAI"), "autoaiInfoLines: API Actuelle AutoAI");
-  ok(info.includes("reason : VTH AI est down"), "autoaiInfoLines: reason VTH AI est down");
-  ok(info.includes("AutoAI est un produit de VTH AI"), "autoaiInfoLines: produit de VTH AI");
-  ok(autoaiModel("aura-1.1") === "prumagpt-5.6" && autoaiModel("prumagpt-5.6") === "prumagpt-5.6", "autoaiModel: alias + id");
-  const tr = trimChatMessages([{ role: "system", content: "sys" }, { role: "user", content: "u1" }, { role: "assistant", content: "a1" }, { role: "user", content: "u2" }], 2, 10000);
-  ok(tr[0].role === "system" && tr.length === 3 && tr[2].content === "u2", "trimChatMessages: garde system + plus recents");
-  ok(wantsAction("Crée le fichier hello.txt avec le contenu bonjour") === true, "wantsAction: demande d'action");
-  ok(wantsAction("Quel fichier as-tu créé ?") === false, "wantsAction: question sur un fichier = non");
-  ok(wantsAction("Explique-moi ce que fait ce script") === false, "wantsAction: explication = non");
-  ok(wantsAction("Lis le fichier README.md") === true, "wantsAction: lecture = oui");
-
-  // --- Identité : l'IA s'appelle Aura ---
-  ok(AURA_NAME === "Aura", "identité: AURA_NAME = Aura");
-  ok(autoaiSystemPrompt("français").includes("Ton nom est Aura"), "identité: prompt par défaut = Aura");
-  ok(SYSTEM.includes("Tu es Aura") && SYSTEM.includes("Ton nom est Aura"), "identité: prompt agent = Aura");
-  const pAura = autoaiSystemPrompt("français");
-  ok(pAura.includes("AuraCode") && pAura.includes("VTH Group") && pAura.includes("assistant IA en terminal"), "identité: prompt par défaut connaît AuraCode (créateur VTH Group)");
-  ok(pAura.includes("AutoAI") && pAura.includes("produit de VTH AI"), "identité: prompt par défaut connaît AutoAI");
-  ok(pAura.includes("réponse directe") && pAura.includes("auracode") && pAura.includes("/queue") && pAura.includes("/update"), "identité: prompt par défaut connaît les usages et commandes");
-  ok(pAura.includes("demande confirmation") && pAura.includes("sauf règle /auto"), "identité: confirmation des actions exacte");
-  ok(SYSTEM.includes("AuraCode (version") && SYSTEM.includes("créé par VTH Group") && SYSTEM.includes("produit de VTH AI"), "identité: prompt agent connaît AuraCode");
-  ok(!/aura-[0-9]|prumagpt/i.test(pAura) && !/aura-[0-9]|prumagpt/i.test(SYSTEM), "identité: aucun nom de modèle dans les prompts");
+// ---------- Petits helpers de test ----------
+const sgr = (s) => stripAnsi(String(s || ""));
+// Retire toutes les séquences ANSI (couleurs, curseur, effacement) pour mesurer le texte visible.
+const plain = (s) => String(s || "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const nextVersion = (() => {
+  const m = /^(.*\.)(\d+)$/.exec(pkg.version);
+  return m ? m[1] + (Number(m[2]) + 1) : pkg.version + ".1";
 })();
-`;
-eval(sharedSrc + "\n" + backendSrc + "\n" + tests);
-console.log(`\n${pass} PASS, ${fail} FAIL`);
-process.exit(fail ? 1 : 0);
+const oldVersion = "0.0.0.1";
+const rawBase = "https://raw.githubusercontent.com/Grungyyt/auracode/main";
+
+const makeUi = (opts = {}) => {
+  const logs = [], confirms = [], tools = [], answers = [];
+  const ui = {
+    logs, confirms, tools, answers,
+    denied: { ...(opts.denied || {}) },
+    permits: {},
+    thinking() {},
+    sys(text) { logs.push(String(text)); },
+    assistant(text) { answers.push(String(text)); },
+    tool(name, ok, ms, out) { tools.push({ name, ok, ms, out: String(out) }); },
+    confirm: async (q, always) => { confirms.push({ q, always }); return opts.confirm === undefined ? false : opts.confirm; },
+    permitted: (n) => !!ui.permits[n],
+    permit: (n) => { ui.permits[n] = true; },
+    signal: null,
+    cancelled: () => false,
+  };
+  return ui;
+};
+
+const makeScreen = (t, { cols = 100, rows = 30, state = {} } = {}) => {
+  t.terminal(cols, rows);
+  const s = new Screen({ key: "sk-test", effort: "middle", lang: "fr", theme: "pastel", model: "prumagpt-5.6", ...state }, null);
+  s.hist = [];
+  return s;
+};
+const renderPlain = async (t, s) => plain(await t.captureStdout(() => s.render()));
+// Lignes visibles d'une frame complète (la dernière ligne, la barre de statut, n'a pas de saut de ligne final).
+const frameLines = (out) => {
+  const rows = plain(out).split("\n");
+  if (rows[rows.length - 1] === "") rows.pop();
+  return rows;
+};
+
+// =====================================================================
+// 1. Helpers purs (shared.js)
+// =====================================================================
+group("helpers partagés (shared.js)", () => {
+  test("cmpVer compare les versions numériquement", (t) => {
+    t.ok(cmpVer("27.1.0.0.24", "1.4.0.0.26") > 0, "27.1.0.0.24 > 1.4.0.0.26");
+    t.eq(cmpVer("v27.1.0.0.24", "27.1.0.0.24"), 0, "préfixe v ignoré");
+    t.eq(cmpVer("1.4", "1.4.0.0"), 0, "zéros implicites");
+    t.ok(cmpVer("1.2.0", "1.10.0") < 0, "comparaison numérique");
+  });
+
+  test("parseDur convertit les durées", (t) => {
+    t.eq(parseDur("25m"), 25 * 60000);
+    t.eq(parseDur("1h30m"), 90 * 60000);
+    t.eq(parseDur("45s"), 45000);
+    t.eq(parseDur("90"), 90 * 60000, "sans unité = minutes");
+    t.throws(() => parseDur("n'importe quoi"), /durée/);
+    t.throws(() => parseDur("0s"), /durée/);
+  });
+
+  test("calcExpr évalue sans eval", (t) => {
+    t.eq(calcExpr("(2+3)*4"), 20);
+    t.eq(calcExpr("2^3 + 1"), 9);
+    t.eq(calcExpr("sqrt(16)"), 4);
+    t.throws(() => calcExpr("process.exit(1)"), /inconnu/);
+  });
+
+  test("wrapRows découpe sans perdre les offsets", (t) => {
+    const rows = wrapRows("bonjour le monde", 8);
+    t.ok(rows.length >= 2);
+    t.eq(rows[0].text, "bonjour");
+    t.eq(rows[0].start, 0);
+    t.eq(rows[1].start, 8);
+    t.deepEq(wrapRows("abcdef", 2).map((r) => r.text), ["ab", "cd", "ef"]);
+    t.eq(wrapRows("", 10)[0].text, "");
+    t.eq(wrapRows("abc", 0).length, 3, "largeur 0 ramenée à 1");
+  });
+
+  test("wrapText gère les tabulations et la largeur", (t) => {
+    const lines = wrapText("a\tb", 20);
+    t.eq(lines.length, 1);
+    t.includes(lines[0], "a    b");
+    const many = wrapText("mot ".repeat(20), 20);
+    t.ok(many.length > 1);
+    t.ok(many.every((l) => l.length <= 20));
+  });
+
+  test("mdInline, truncVis et vbar", (t) => {
+    t.includes(mdInline("**gras** et `code`"), "gras");
+    t.includes(mdInline("# Titre"), "Titre");
+    t.ok(!sgr(mdInline("**gras**")).includes("**"), "marqueurs retirés");
+    t.eq(sgr(truncVis("abcdef", 3)), "abc");
+    t.eq(sgr(vbar(50, 10)), "█████░░░░░");
+  });
+
+  test("skillParse et listSkills", (t) => {
+    const s1 = skillParse("# Ma Comp\n> Fait des trucs\ncorps ici");
+    t.eq(s1.name, "Ma Comp");
+    t.eq(s1.desc, "Fait des trucs");
+    t.eq(skillParse("juste une ligne").name, "juste une ligne");
+    const dir = t.tmpDir("skills");
+    fs.writeFileSync(path.join(dir, "b.md"), "# Bee\n> fait b\nxxx");
+    fs.writeFileSync(path.join(dir, "a.md"), "# Aye\n> fait a\nyyy");
+    fs.writeFileSync(path.join(dir, "skip.txt"), "ignoré");
+    const sk = listSkills(dir);
+    t.eq(sk.length, 2, "seuls les .md");
+    t.deepEq(sk.map((x) => x.id), ["a", "b"]);
+    t.eq(sk[0].desc, "fait a");
+  });
+
+  test("backupList et snapshotFile", (t) => {
+    const root = t.tmpDir("backups");
+    const writeBak = (name, time) => fs.writeFileSync(path.join(root, name),
+      JSON.stringify({ file: "/x/" + name, rel: name, time, session: "s", existed: true, content: "c" }));
+    writeBak("old.bak.json", 1000);
+    writeBak("new.bak.json", 2000);
+    fs.writeFileSync(path.join(root, "note.txt"), "ignoré");
+    const bl = backupList(root);
+    t.eq(bl.length, 2, "2 backups (.txt ignoré)");
+    t.eq(bl[0].time, 2000, "plus récent d'abord");
+    t.eq(bl[0].n, 1);
+    t.eq(bl[1].n, 2);
+    const snapRoot = t.tmpDir("snap");
+    const target = path.join(snapRoot, "doc.txt");
+    fs.writeFileSync(target, "v1");
+    const fp1 = snapshotFile(target, "sess1", snapRoot);
+    const m1 = JSON.parse(fs.readFileSync(fp1, "utf8"));
+    t.eq(m1.existed, true);
+    t.eq(m1.content, "v1");
+    const fp2 = snapshotFile(path.join(snapRoot, "neuf.txt"), "sess1", snapRoot);
+    const m2 = JSON.parse(fs.readFileSync(fp2, "utf8"));
+    t.eq(m2.existed, false, "fichier nouveau marqué");
+    t.eq(m2.content, null);
+    const sub = path.join(snapRoot, "sub");
+    fs.mkdirSync(sub);
+    for (let i = 0; i < 55; i++) {
+      fs.writeFileSync(path.join(sub, "f" + i + ".bak.json"),
+        JSON.stringify({ file: target, rel: "doc.txt", time: 1000 + i, session: "s", existed: true, content: "v" + i }));
+    }
+    snapshotFile(target, "sess1", snapRoot);
+    t.eq(backupList(snapRoot).length, 50, "prune à 50");
+  });
+
+  test("sessionSpend, denyHit et DENY_MSG", (t) => {
+    const msgs = [
+      { role: "user", text: "abcdefgh", meta: {} },
+      { role: "assistant", text: "x".repeat(40), meta: { tok: 25 } },
+      { role: "system", text: "y".repeat(100) },
+    ];
+    t.eq(sessionSpend(msgs), 27, "meta.tok sinon len/4, système ignoré");
+    t.eq(denyHit({ denied: { exec: true } }, "exec"), true);
+    t.eq(denyHit({}, "exec"), false);
+    t.eq(denyHit(null, "exec"), false);
+    t.includes(DENY_MSG("exec"), "exec");
+  });
+
+  test("formatAdminStats résume les statistiques", (t) => {
+    const fake = {
+      days: 14,
+      totals: { requests: 100, tokens: 5000, errors: 2, users_active: 3, users_total: 5, locked_now: 1, avg_latency_ms: 42.5 },
+      per_model: [{ model: "aura-1.1", requests: 90, tokens: 4000, errors: 1 }],
+      per_day: [{ day: "2026-10-11", requests: 10, tokens: 500, users: 2 }],
+      top_users: [{ user_id: "vth:1", requests: 50, tokens: 3000, images: 2 }],
+    };
+    const txt = formatAdminStats(fake);
+    t.includes(txt, "100");
+    t.includes(txt, "aura-1.1");
+    t.includes(txt, "vth:1");
+    t.includes(txt, "2026-10-11");
+    t.eq(typeof formatAdminStats(null), "string", "robuste au vide");
+  });
+
+  test("sandboxSpawnArgs prépare cmd.exe", (t) => {
+    const sb = sandboxSpawnArgs();
+    t.eq(sb.launcher, "cmd.exe");
+    t.eq(sb.args[0], "/c");
+    t.eq(sb.args[1], "start");
+    t.includes(sb.args, "--sandbox");
+    t.includes(sb.args, "/k");
+    t.ok(sb.args.some((a) => String(a).includes("Sandbox")));
+  });
+
+  test("unavailableText et auraFile", (t) => {
+    t.includes(unavailableText("aura-1.3").join(" "), "préparons Aura 1.3");
+    t.includes(unavailableText("aura-2").join(" "), "préparons Aura 2");
+    const cwd = process.cwd();
+    const dir = t.tmpDir("aura");
+    try {
+      process.chdir(dir);
+      t.eq(auraFile(), "", "sans AURA.md");
+      fs.writeFileSync(path.join(dir, "AURA.md"), "Mémoire projet");
+      t.eq(auraFile(), "Mémoire projet", "lit AURA.md du dossier courant");
+      fs.writeFileSync(path.join(dir, "AURA.md"), "x".repeat(3000));
+      t.eq(auraFile().length, 1500, "tronqué à 1500 caractères");
+    } finally { process.chdir(cwd); }
+  });
+
+  test("exportTxt, exportHtml et findMatches", (t) => {
+    const msgs = [
+      { role: "user", text: "Bonjour <b>" },
+      { role: "assistant", text: "Salut" },
+      { role: "tool", name: "read_file", output: "ok" },
+    ];
+    const txt = exportTxt(msgs);
+    t.includes(txt, "Toi : Bonjour <b>");
+    t.includes(txt, "Aura : Salut");
+    t.includes(exportHtml(msgs), "Bonjour &lt;b&gt;");
+    t.eq(findMatches(msgs, "salut").length, 1);
+    t.eq(findMatches(msgs, "").length, 0);
+  });
+
+  test("fmtSize affiche o, Ko et Mo", (t) => {
+    t.eq(fmtSize(512), "512 o");
+    t.eq(fmtSize(2048), "2.0 Ko");
+    t.eq(fmtSize(1048576 * 2), "2.0 Mo");
+  });
+});
+
+// =====================================================================
+// 2. Prompts, identité et AutoAI
+// =====================================================================
+group("prompts, identité et AutoAI", () => {
+  test("autoaiInfoLines présente AutoAI", (t) => {
+    const info = autoaiInfoLines();
+    t.includes(info, "API Actuelle : AutoAI");
+    t.includes(info, "reason : VTH AI est down");
+    t.includes(info, "AutoAI est un produit de VTH AI");
+  });
+
+  test("autoaiModel applique les alias", (t) => {
+    t.eq(autoaiModel("aura-1.1"), "prumagpt-5.6");
+    t.eq(autoaiModel("prumagpt-5.6"), "prumagpt-5.6");
+    t.eq(autoaiModel(""), "prumagpt-5.6");
+    t.eq(autoaiModel("autre-modele"), "autre-modele");
+  });
+
+  test("trimChatMessages garde le prompt système et les messages récents", (t) => {
+    const tr = trimChatMessages([
+      { role: "system", content: "sys" },
+      { role: "user", content: "u1" },
+      { role: "assistant", content: "a1" },
+      { role: "user", content: "u2" },
+    ], 2, 10000);
+    t.eq(tr[0].role, "system");
+    t.eq(tr.length, 3);
+    t.eq(tr[2].content, "u2");
+    const big = trimChatMessages([
+      { role: "system", content: "sys" },
+      { role: "user", content: "x".repeat(500) },
+      { role: "assistant", content: "y".repeat(500) },
+      { role: "user", content: "fin" },
+    ], 10, 600);
+    t.eq(big[0].content, "sys", "le prompt système reste");
+    t.eq(big[big.length - 1].content, "fin");
+  });
+
+  test("wantsAction distingue action et question", (t) => {
+    t.eq(wantsAction("Crée le fichier hello.txt avec le contenu bonjour"), true);
+    t.eq(wantsAction("Lis le fichier README.md"), true);
+    t.eq(wantsAction("Quel fichier as-tu créé ?"), false);
+    t.eq(wantsAction("Explique-moi ce que fait ce script"), false);
+    t.eq(wantsAction(""), false);
+  });
+
+  test("serializeTool et extractTool font l'aller-retour", (t) => {
+    const s = serializeTool("write_file", { path: "a.txt", content: "x" });
+    const ex = extractTool("bla " + s + " suite");
+    t.eq(ex.name, "write_file");
+    t.deepEq(ex.args, { path: "a.txt", content: "x" });
+    t.eq(extractTool("aucun outil"), null);
+    const bad = extractTool('<tool name="x">{pas du json}</tool>');
+    t.eq(bad.name, "x");
+    t.deepEq(bad.args, {});
+    t.includes(bad._raw, "pas du json");
+  });
+
+  test("l'IA s'appelle Aura et connaît AuraCode", (t) => {
+    t.eq(AURA_NAME, "Aura");
+    const p = autoaiSystemPrompt("français");
+    t.includes(p, "Ton nom est Aura");
+    t.includes(SYSTEM, "Tu es Aura");
+    t.includes(SYSTEM, "Ton nom est Aura");
+    t.includes(AURACODE_ABOUT, "AuraCode (version " + pkg.version + ")");
+    for (const [label, txt] of [["prompt direct", p], ["prompt agent", SYSTEM]]) {
+      t.includes(txt, "AuraCode (version " + pkg.version + ")", label + " : version");
+      t.includes(txt, "créé par VTH Group", label + " : créateur");
+      t.includes(txt, "AutoAI", label + " : AutoAI");
+      t.includes(txt, "produit de VTH AI", label + " : VTH AI");
+      t.includes(txt, "assistant IA en terminal", label + " : type");
+      t.includes(txt, "réponse directe", label + " : mode direct");
+      t.includes(txt, "demande confirmation", label + " : confirmations");
+      t.notMatch(txt, /aura-[0-9]|prumagpt/i, label + " : aucun nom de modèle");
+    }
+    t.includes(p, "/queue");
+    t.includes(p, "/update");
+    t.includes(p, "Réponds en français");
+    t.includes(autoaiSystemPrompt("English"), "Réponds en English");
+  });
+
+  test("autoaiChat envoie le prompt AuraCode et lit la réponse", async (t) => {
+    const mock = t.mockFetch((url, init) => {
+      t.eq(url, API + "/chat/completions", "URL AutoAI");
+      const body = JSON.parse(init.body);
+      t.eq(body.model, "prumagpt-5.6", "alias résolu");
+      t.eq(body.messages[0].role, "system");
+      t.includes(body.messages[0].content, "créé par VTH Group");
+      t.includes(body.messages[0].content, "Réponds en English");
+      t.eq(body.messages[body.messages.length - 1].content, "Who are you?");
+      t.eq(init.headers.Authorization, "Bearer sk-test");
+      return jsonResponse({
+        model: "prumagpt-5.6",
+        choices: [{ message: { content: "  Bonjour  " } }],
+        usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+      });
+    });
+    const res = await autoaiChat({ message: "Who are you?", model: "aura-1.1", lang: "en" }, "sk-test");
+    t.eq(mock.calls.length, 1);
+    t.eq(res.reply, "Bonjour");
+    t.eq(res.model, "prumagpt-5.6");
+    t.deepEq(res.usage, { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 });
+    t.eq(res.tool_calls.length, 0);
+  });
+
+  test("autoaiChat normalise les tool_calls OpenAI", async (t) => {
+    t.mockFetch(() => jsonResponse({
+      choices: [{
+        message: {
+          content: null,
+          tool_calls: [
+            { type: "function", function: { name: "read_file", arguments: '{"path":"a.txt"}' } },
+            { type: "function", function: { name: "write_file", arguments: "{invalide" } },
+            { type: "function", function: { name: "", arguments: "{}" } },
+          ],
+        },
+      }],
+    }));
+    const res = await autoaiChat({ message: "fais", history: [{ role: "system", content: "sys" }] }, "sk-test");
+    t.eq(res.reply, "");
+    t.deepEq(res.tool_calls, [
+      { name: "read_file", args: { path: "a.txt" } },
+      { name: "write_file", args: {} },
+    ], "JSON invalide → {}, entrée sans nom ignorée");
+    t.includes(serializeTool("read_file", res.tool_calls[0].args), "read_file");
+  });
+
+  test("autoaiChat mémorise l'historique local (remember)", async (t) => {
+    const sid = "sess-remember-" + Date.now();
+    const mock = t.mockFetch((url, init) => {
+      const body = JSON.parse(init.body);
+      const last = body.messages[body.messages.length - 1];
+      return jsonResponse({ choices: [{ message: { content: "réponse à " + last.content } }] });
+    });
+    const first = await autoaiChat({ message: "premier", session_id: sid, remember: true }, "sk-test");
+    t.eq(first.reply, "réponse à premier");
+    t.deepEq(localChatLoad(sid), [
+      { role: "user", content: "premier" },
+      { role: "assistant", content: "réponse à premier" },
+    ]);
+    const second = await autoaiChat({ message: "deuxième", session_id: sid, remember: true }, "sk-test");
+    t.eq(second.reply, "réponse à deuxième");
+    const body2 = JSON.parse(mock.calls[1].body);
+    const contents = body2.messages.map((m) => m.role + ":" + m.content);
+    t.eq(body2.messages[0].role, "system");
+    t.includes(contents, "user:premier", "historique local renvoyé");
+    t.includes(contents, "assistant:réponse à premier");
+    t.eq(localChatLoad(sid).length, 4);
+  });
+
+  test("autoaiChat remonte les erreurs HTTP", async (t) => {
+    t.mockFetch(() => jsonResponse({ error: { message: "quota dépassé" } }, 429));
+    const err = await t.rejects(
+      autoaiChat({ message: "salut", history: [{ role: "system", content: "sys" }] }, "sk-test"),
+      /quota dépassé/
+    );
+    t.eq(err.status, 429);
+  });
+
+  test("agentTurn envoie le protocole et affiche la réponse", async (t) => {
+    try { fs.unlinkSync(path.join(HOME, "sessions.json")); } catch { /* neuf */ }
+    const ui = makeUi();
+    const mock = t.mockFetch((url, init) => {
+      t.eq(url, API + "/chat/completions", "URL AutoAI");
+      const body = JSON.parse(init.body);
+      t.eq(body.messages[0].role, "system");
+      t.includes(body.messages[0].content, "AuraCode (version " + pkg.version + ")");
+      t.includes(body.messages[0].content, "créé par VTH Group");
+      t.includes(body.messages[0].content, "Contexte PC");
+      const last = body.messages[body.messages.length - 1];
+      t.eq(last.role, "user");
+      t.eq(last.content, "C'est quoi AuraCode ?");
+      return jsonResponse({
+        choices: [{ message: { content: "AuraCode est un assistant IA en terminal créé par VTH Group." } }],
+        usage: { total_tokens: 12 },
+      });
+    });
+    await agentTurn("C'est quoi AuraCode ?", "sk-test", "aura-1.1", "middle", ui);
+    t.eq(mock.calls.length, 1);
+    t.eq(ui.answers[0], "AuraCode est un assistant IA en terminal créé par VTH Group.");
+    t.ok(ui.logs.some((l) => l.startsWith("réfléchi en ")), "temps de réflexion affiché");
+    const sid = JSON.parse(fs.readFileSync(path.join(HOME, "sessions.json"), "utf8"))[process.cwd()];
+    t.ok(sid, "session locale créée");
+    const saved = localChatLoad(sid);
+    t.eq(saved[saved.length - 2].content, "C'est quoi AuraCode ?");
+    t.eq(saved[saved.length - 1].content, "AuraCode est un assistant IA en terminal créé par VTH Group.");
+  });
+
+  test("agentTurn exécute un outil puis répond (confirmation demandée)", async (t) => {
+    try { fs.unlinkSync(path.join(HOME, "sessions.json")); } catch { /* neuf */ }
+    const file = path.join(t.tmpDir("outil"), "hello.txt");
+    const ui = makeUi({ confirm: false });
+    let step = 0;
+    const mock = t.mockFetch((url, init) => {
+      step++;
+      const body = JSON.parse(init.body);
+      if (step === 1) {
+        return jsonResponse({
+          choices: [{
+            message: {
+              content: null,
+              tool_calls: [{ type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: file, content: "bonjour" }) } }],
+            },
+          }],
+        });
+      }
+      const contents = body.messages.map((m) => m.content).join("\n");
+      t.includes(contents, "Résultat de write_file :\nAnnulé par l'utilisateur.");
+      return jsonResponse({ choices: [{ message: { content: "Je n'ai rien écrit." } }] });
+    });
+    await agentTurn("Crée le fichier " + file, "sk-test", "aura-1.1", "middle", ui);
+    t.eq(mock.calls.length, 2, "deux appels AutoAI");
+    t.eq(fs.existsSync(file), false, "pas d'écriture sans confirmation");
+    t.eq(ui.tools.length, 1);
+    t.eq(ui.tools[0].name, "write_file");
+    t.eq(ui.tools[0].ok, true);
+    t.includes(ui.tools[0].out, "Annulé par l'utilisateur.");
+    t.eq(ui.answers[0], "Je n'ai rien écrit.");
+    t.ok(ui.confirms.length >= 1, "confirmation demandée");
+  });
+});
+
+// =====================================================================
+// 3. Mise à jour (checkUpdate / selfUpdate)
+// =====================================================================
+group("mise à jour (checkUpdate / selfUpdate)", () => {
+  const releaseUrl = "https://api.github.com/Grungyyt/auracode/releases/latest";
+  const rawUrl = rawBase + "/cli/package.json";
+
+  test("checkUpdate préfère la release GitHub", async (t) => {
+    const mock = t.mockFetch((url) => {
+      if (url === releaseUrl) return jsonResponse({ tag_name: "v" + nextVersion });
+      if (url.startsWith(rawUrl + "?t=")) return jsonResponse({ version: oldVersion });
+      return undefined;
+    });
+    t.eq(await checkUpdate(), nextVersion);
+    t.eq(mock.calls.length, 2, "les deux sources sont interrogées");
+    const rel = mock.calls.find((c) => c.url === releaseUrl);
+    t.eq(rel.headers["Cache-Control"], "no-cache");
+    t.includes(rel.headers.Accept, "github");
+    const raw = mock.calls.find((c) => c.url.startsWith(rawUrl + "?t="));
+    t.match(raw.url, /\?t=\d+$/, "cache-buster sur raw");
+    t.eq(raw.headers["Cache-Control"], "no-cache");
+  });
+
+  test("checkUpdate ne signale rien si à jour ou en avance", async (t) => {
+    t.mockFetch((url) => {
+      if (url === releaseUrl) return jsonResponse({ tag_name: "v" + pkg.version });
+      if (url.startsWith(rawUrl)) return jsonResponse({ version: pkg.version });
+      return undefined;
+    });
+    t.eq(await checkUpdate(), null);
+  });
+
+  test("checkUpdate ignore raw si la release est plus ancienne", async (t) => {
+    t.mockFetch((url) => {
+      if (url === releaseUrl) return jsonResponse({ tag_name: "v" + oldVersion });
+      if (url.startsWith(rawUrl)) return jsonResponse({ version: nextVersion });
+      return undefined;
+    });
+    t.eq(await checkUpdate(), null, "la release fait foi (pas de .exe pour raw)");
+  });
+
+  test("checkUpdate bascule sur raw si la release échoue", async (t) => {
+    t.mockFetch((url) => {
+      if (url === releaseUrl) return jsonResponse({ message: "API error" }, 500);
+      if (url.startsWith(rawUrl)) return jsonResponse({ version: nextVersion });
+      return undefined;
+    });
+    t.eq(await checkUpdate(), nextVersion);
+  });
+
+  test("checkUpdate retourne undefined si le réseau échoue", async (t) => {
+    t.mockFetch(() => { throw new Error("hors ligne"); });
+    t.eq(await checkUpdate(), undefined);
+  });
+
+  test("checkUpdate ignore les versions invalides", async (t) => {
+    t.mockFetch((url) => {
+      if (url === releaseUrl) return jsonResponse({ tag_name: "vpas-une-version" });
+      if (url.startsWith(rawUrl)) return jsonResponse({ version: "" });
+      return undefined;
+    });
+    t.eq(await checkUpdate(), undefined);
+  });
+
+  const fakeInstall = (t) => {
+    const dir = t.tmpDir("install");
+    const root = path.join(dir, "cli");
+    const binDir = path.join(root, "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const bin = path.join(binDir, "auracode.js");
+    const oldBundle = "// ancien AuraCode\n";
+    fs.writeFileSync(bin, oldBundle);
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "auracode", version: pkg.version }, null, 2));
+    const inst = loadApp({ filename: bin });
+    return { root, bin, oldBundle, inst };
+  };
+
+  test("selfUpdate (script) installe la nouvelle version", async (t) => {
+    const f = fakeInstall(t);
+    const mock = t.mockFetch((url) => {
+      if (url.startsWith(rawUrl + "?t=")) return jsonResponse({ name: "auracode", version: nextVersion });
+      if (url.startsWith(rawBase + "/cli/bin/auracode.js?t=")) return textResponse("// AuraCode " + nextVersion + "\n");
+      return undefined;
+    });
+    const out = await f.inst.selfUpdate(true);
+    t.includes(out, "Mise à jour depuis GitHub...");
+    t.includes(out, "Mis à jour vers " + nextVersion);
+    t.eq(mock.calls.length, 2);
+    t.eq(JSON.parse(fs.readFileSync(path.join(f.root, "package.json"), "utf8")).version, nextVersion);
+    t.eq(fs.readFileSync(f.bin, "utf8"), "// AuraCode " + nextVersion + "\n");
+  });
+
+  test("selfUpdate (script) refuse une version égale ou plus ancienne", async (t) => {
+    const f = fakeInstall(t);
+    const mock = t.mockFetch((url) => {
+      if (url.startsWith(rawUrl + "?t=")) return jsonResponse({ version: pkg.version });
+      return undefined;
+    });
+    const out = await f.inst.selfUpdate(true);
+    t.includes(out, "Déjà à jour (" + pkg.version + ")");
+    t.eq(mock.calls.length, 1, "pas de téléchargement du bundle");
+    t.eq(fs.readFileSync(f.bin, "utf8"), f.oldBundle, "binaire inchangé");
+  });
+
+  test("selfUpdate (script) refuse un bundle invalide", async (t) => {
+    const f = fakeInstall(t);
+    t.mockFetch((url) => {
+      if (url.startsWith(rawUrl + "?t=")) return jsonResponse({ version: nextVersion });
+      if (url.startsWith(rawBase + "/cli/bin/auracode.js?t=")) return textResponse("console.log('pas auracode');");
+      return undefined;
+    });
+    const out = await f.inst.selfUpdate(true);
+    t.includes(out, "Échec");
+    t.includes(out, "Téléchargement invalide.");
+    t.eq(fs.readFileSync(f.bin, "utf8"), f.oldBundle, "binaire inchangé");
+    t.eq(JSON.parse(fs.readFileSync(path.join(f.root, "package.json"), "utf8")).version, pkg.version, "package.json inchangé");
+  });
+
+  test("selfUpdate (script) gère une erreur HTTP", async (t) => {
+    const f = fakeInstall(t);
+    t.mockFetch((url) => {
+      if (url.startsWith(rawUrl + "?t=")) return jsonResponse({ error: "nope" }, 404);
+      return undefined;
+    });
+    const out = await f.inst.selfUpdate(true);
+    t.includes(out, "Échec : HTTP 404");
+    t.eq(fs.readFileSync(f.bin, "utf8"), f.oldBundle);
+  });
+});
+
+// =====================================================================
+// 4. Outils locaux et confirmations
+// =====================================================================
+group("outils locaux et confirmations", () => {
+  test("les outils déclarés couvrent les capacités annoncées", (t) => {
+    for (const name of ["read_file", "list_dir", "write_file", "exec", "search", "open_file", "sysinfo"]) {
+      t.ok(TOOLS[name] && typeof TOOLS[name].run === "function" && typeof TOOLS[name].desc === "string", "outil " + name);
+    }
+    t.includes(SYSTEM, "write_file");
+    t.includes(SYSTEM, "sysinfo");
+    t.includes(SYSTEM, "open_file");
+  });
+
+  test("write_file demande confirmation et n'écrit rien si refusé", async (t) => {
+    const file = path.join(t.tmpDir("wf"), "hello.txt");
+    const ui = makeUi({ confirm: false });
+    const res = await TOOLS.write_file.run({ path: file, content: "bonjour" }, ui);
+    t.eq(res, "Annulé par l'utilisateur.");
+    t.eq(fs.existsSync(file), false);
+    t.eq(ui.confirms.length, 1);
+    t.eq(ui.confirms[0].q, "Écrire ce fichier ?");
+  });
+
+  test("write_file écrit après confirmation", async (t) => {
+    const file = path.join(t.tmpDir("wf2"), "sous", "hello.txt");
+    const ui = makeUi({ confirm: true });
+    const res = await TOOLS.write_file.run({ path: file, content: "bonjour" }, ui);
+    t.includes(res, "Fichier écrit");
+    t.eq(fs.readFileSync(file, "utf8"), "bonjour");
+    t.ok(ui.logs.some((l) => l.includes("Nouveau fichier")), "aperçu affiché");
+  });
+
+  test("exec demande confirmation et respecte les règles de refus", async (t) => {
+    const ui = makeUi({ confirm: false });
+    const res = await TOOLS.exec.run({ cmd: "echo bonjour" }, ui);
+    t.eq(res, "Annulé par l'utilisateur.");
+    t.includes(ui.logs, "$ echo bonjour");
+    t.eq(ui.confirms.length, 1);
+    const denied = makeUi({ denied: { exec: true } });
+    const res2 = await TOOLS.exec.run({ cmd: "echo bonjour" }, denied);
+    t.includes(res2, "Refusé par règle auto (exec)");
+    t.eq(denied.confirms.length, 0, "pas de confirmation si refus auto");
+    const missing = await TOOLS.exec.run({}, makeUi());
+    t.includes(missing, "Argument manquant");
+  });
+
+  test("open_file demande confirmation avant d'ouvrir", async (t) => {
+    const file = path.join(t.tmpDir("of"), "doc.txt");
+    fs.writeFileSync(file, "x");
+    const ui = makeUi({ confirm: false });
+    const res = await TOOLS.open_file.run({ path: file }, ui);
+    t.eq(res, "Annulé par l'utilisateur.");
+    t.eq(ui.confirms.length, 1);
+    t.includes(ui.confirms[0].q, "Ouvrir ");
+  });
+
+  test("read_file, list_dir, search et sysinfo fonctionnent", async (t) => {
+    const dir = t.tmpDir("read");
+    const file = path.join(dir, "doc.txt");
+    fs.writeFileSync(file, "ligne un\naiguille ici\n");
+    t.eq(await TOOLS.read_file.run({ path: file }), "ligne un\naiguille ici\n");
+    t.includes(await TOOLS.list_dir.run({ path: dir }), "doc.txt");
+    const found = await TOOLS.search.run({ pattern: "aiguille", path: dir });
+    t.includes(found, "doc.txt:2:");
+    t.includes(await TOOLS.search.run({ pattern: "introuvable-xyz", path: dir }), "Aucun résultat.");
+    const info = await TOOLS.sysinfo.run();
+    t.includes(info, "OS:");
+    t.includes(info, "CPU:");
+    t.includes(info, "RAM:");
+  });
+});
+
+// =====================================================================
+// 5. Interface terminal (Screen)
+// =====================================================================
+group("interface terminal (Screen)", () => {
+  test("l'écran d'accueil et la barre de statut s'affichent", async (t) => {
+    const s = makeScreen(t, { cols: 100, rows: 30 });
+    const out = await renderPlain(t, s);
+    t.includes(out, "A U R A C O D E");
+    t.includes(out, "auracode");
+    t.includes(out, "Aura • middle • fr");
+    t.includes(out, "Tape ton message");
+  });
+
+  test("aucun débordement pour les tailles de terminal courantes", async (t) => {
+    const sizes = [[120, 40], [80, 24], [60, 18], [40, 12], [24, 8], [12, 6]];
+    for (const [cols, rows] of sizes) {
+      const s = makeScreen(t, { cols, rows });
+      s.messages.push(
+        { role: "user", text: "Bonjour " + "x".repeat(80), time: "10:00" },
+        { role: "assistant", text: "```js\n" + "const x = 1;\n".repeat(6) + "```", time: "10:00", meta: { ms: 12, tok: 34 } },
+        { role: "tool", name: "read_file", ok: true, ms: 1.2, output: "ligne\n".repeat(10), time: "10:00" },
+        { role: "system", text: "Message système assez long pour tenir sur plusieurs lignes dans un petit terminal." }
+      );
+      s.busy = true; s.thinkSec = 2;
+      s.queue = ["un message en attente très long pour vérifier la troncature"];
+      s.input = "encours"; s.cursor = s.input.length;
+      const out = await t.captureStdout(() => s.render());
+      const content = frameLines(out);
+      t.eq(content.length, rows, "hauteur " + cols + "x" + rows);
+      content.forEach((line, i) => {
+        t.ok(line.length <= cols, cols + "x" + rows + " : ligne " + (i + 1) + " trop large (" + line.length + ")");
+      });
+      t.ok(s.lastViewH >= 1, cols + "x" + rows + " : zone chat vide");
+    }
+  });
+
+  test("bulles de message : utilisateur à droite, Aura à gauche", async (t) => {
+    const s = makeScreen(t, { cols: 80, rows: 30 });
+    s.messages.push(
+      { role: "user", text: "Bonjour Aura", time: "10:00" },
+      { role: "assistant", text: "Bonjour, je suis Aura.", time: "10:01", meta: { ms: 1.5, tok: 42 } }
+    );
+    const out = await renderPlain(t, s);
+    const rows = out.split("\n");
+    const userHead = rows.find((l) => l.includes("Toi • 10:00"));
+    const auraHead = rows.find((l) => l.includes("Aura • 10:01"));
+    t.ok(userHead && auraHead, "en-têtes des bulles");
+    t.ok(userHead.search(/\S/) > 20, "bulle utilisateur décalée à droite");
+    t.ok(auraHead.indexOf("Aura • 10:01") < 5, "bulle Aura collée à gauche");
+    t.includes(out, "Bonjour Aura");
+    t.includes(out, "Bonjour, je suis Aura.");
+    t.includes(out, "10:01 · 1.5s · ~42 tok");
+  });
+
+  test("bloc de code : étiquette alignée et une seule fermeture", async (t) => {
+    const s = makeScreen(t, { cols: 70, rows: 30 });
+    s.messages.push({ role: "assistant", text: "```js\nconst a = 1;\nconst b = 2;\n```", time: "11:00" });
+    const out = await renderPlain(t, s);
+    const rows = frameLines(out);
+    const labelIdx = rows.findIndex((l) => l.includes("◈ js"));
+    t.ok(labelIdx > 0, "étiquette ◈ js présente");
+    t.match(rows[labelIdx].trim(), /^│ ◈ js\s+│$/, "étiquette dans le cadre");
+    t.match(rows[labelIdx + 1].trim(), /^│ const a = 1;\s+│$/, "code dans le cadre");
+    t.match(rows[labelIdx + 3].trim(), /^╰─+╯$/, "fermeture du cadre");
+    const headIdx = rows.findIndex((l) => l.includes("Aura • 11:00"));
+    const inputIdx = rows.findIndex((l) => l.includes("Écris ton message"));
+    const closes = rows.slice(headIdx, inputIdx).filter((l) => /^\s*╰─+╯\s*$/.test(l));
+    t.eq(closes.length, 1, "une seule fermeture pour la bulle");
+    t.ok(rows.every((l) => l.length <= 70), "largeur respectée");
+  });
+
+  test("file d'attente affichée pendant une réponse", async (t) => {
+    const s = makeScreen(t, { cols: 100, rows: 32 });
+    s.busy = true; s.thinkSec = 3;
+    s.queue = ["un", "deux", "trois", "quatre", "cinq"];
+    const out = await renderPlain(t, s);
+    t.includes(out, "File d'attente (5)");
+    t.includes(out, "1. un");
+    t.includes(out, "2. deux");
+    t.includes(out, "3. trois");
+    t.includes(out, "… +2 autres en attente (/queue)");
+    t.includes(out, "ajouter à la file");
+    t.includes(out, "Réflexion… 3s");
+    t.includes(out, "5 en file");
+  });
+
+  test("file d'attente compacte sur un terminal bas", async (t) => {
+    const s = makeScreen(t, { cols: 80, rows: 8 });
+    s.busy = true;
+    s.queue = ["un", "deux", "trois", "quatre", "cinq"];
+    const out = await renderPlain(t, s);
+    t.includes(out, "File d'attente (5)");
+    t.includes(out, "1. un");
+    t.ok(!out.includes("3. trois"), "les entrées en trop sont masquées");
+    t.ok(s.lastViewH >= 1, "le chat garde au moins une ligne");
+    const content = frameLines(out);
+    t.eq(content.length, 8);
+    t.ok(content.every((l) => l.length <= 80));
+  });
+
+  test("pendant une réponse, Entrée met le message en file (/queue clear vide tout)", async (t) => {
+    const s = makeScreen(t, { cols: 80, rows: 24 });
+    const processed = [];
+    s.onLine = (line) => processed.push(line);
+    s.busy = true;
+    await t.captureStdout(() => {
+      s.input = "premier"; s.cursor = s.input.length; s.submit();
+      s.input = "deuxieme"; s.cursor = s.input.length; s.submit();
+    });
+    t.deepEq(s.queue, ["premier", "deuxieme"], "messages mis en file");
+    t.eq(s.input, "", "saisie vidée");
+    t.eq(processed.length, 0, "rien n'est envoyé pendant la réponse");
+    s.onBusyCommand = (line) => handleBusyCommand(s, line);
+    await t.captureStdout(() => {
+      s.input = "/queue clear"; s.cursor = s.input.length; s.submit();
+      s.input = "/queue vider"; s.cursor = s.input.length; s.submit();
+      s.input = "/queue"; s.cursor = s.input.length; s.submit();
+      s.input = "/queue autre"; s.cursor = s.input.length; s.submit();
+    });
+    t.deepEq(s.queue, ["/queue", "/queue autre"], "/queue clear/vider traité tout de suite, le reste en file");
+    t.ok(s.messages.some((m) => m.role === "system" && m.text.includes("File d'attente vidée (2)")), "message de vidage affiché");
+    t.ok(s.messages.some((m) => m.role === "system" && m.text.includes("File d'attente déjà vide")), "file déjà vide signalée");
+    t.eq(processed.length, 0);
+    s.busy = false;
+    await t.captureStdout(() => {
+      s.input = "salut"; s.cursor = s.input.length; s.submit();
+    });
+    t.deepEq(processed, ["salut"], "message envoyé quand Aura est libre");
+    t.deepEq(s.queue, ["/queue", "/queue autre"], "la file reste intacte");
+    let handled = false;
+    await t.captureStdout(() => { handled = handleBusyCommand(s, "/QUEUE CLEAR"); });
+    t.eq(handled, true, "commande réelle insensible à la casse");
+    t.eq(s.queue.length, 0, "file vidée par handleBusyCommand");
+  });
+
+  test("molette et PgUp/PgDn remontent le chat sans injecter de texte", async (t) => {
+    const s = makeScreen(t, { cols: 90, rows: 22 });
+    for (let i = 0; i < 10; i++) {
+      s.messages.push({ role: "assistant", text: "Message " + i + "\n" + "ligne de contenu\n".repeat(5), time: "12:00" });
+    }
+    await t.captureStdout(() => s.render());
+    t.ok(s.lastMaxScroll > 10, "contenu assez long pour défiler (" + s.lastMaxScroll + ")");
+    t.eq(s.stuck, true, "collé en bas au départ");
+    const m0 = s.lastMaxScroll;
+    const page = Math.max(3, s.lastViewH - 2);
+    await t.captureStdout(() => s.handleKey("", { name: "pageup" }));
+    t.eq(s.stuck, false, "défilement actif");
+    t.eq(s.scroll, page, "PgUp remonte d'une page");
+    t.eq(s.viewTop, m0 - page);
+    const anchored = s.viewTop;
+    await t.captureStdout(() => s.sys("nouveau message système"));
+    t.eq(s.viewTop, anchored, "la vue ne saute pas quand un message arrive");
+    t.ok(s.scroll > 0);
+    const out = await renderPlain(t, s);
+    t.includes(out, "PgDn : bas");
+    // Molette SGR : séquence découpée octet par octet comme readline.
+    const topBeforeWheel = s.viewTop;
+    await t.captureStdout(() => {
+      s.handleKey("", { sequence: "\x1b[<" });
+      for (const ch of "64;10;5M") s.handleKey(ch, {});
+    });
+    t.eq(s._mouseBuf, null, "séquence souris consommée");
+    t.eq(s.input, "", "la molette n'écrit pas dans la saisie");
+    t.eq(s.viewTop, Math.max(0, topBeforeWheel - 3), "molette haut = -3 lignes de vue");
+    await t.captureStdout(() => {
+      s.handleKey("", { sequence: "\x1b[<" });
+      for (const ch of "65;10;5M") s.handleKey(ch, {});
+    });
+    t.eq(s.viewTop, topBeforeWheel, "molette bas = +3 lignes de vue");
+    await t.captureStdout(() => {
+      for (let i = 0; i < 400 && !s.stuck; i++) s.handleKey("", { name: "pagedown" });
+    });
+    t.eq(s.stuck, true, "retour en bas");
+    t.eq(s.scroll, 0);
+  });
+
+  test("séquence souris incomplète puis texte normal", async (t) => {
+    const s = makeScreen(t, { cols: 80, rows: 24 });
+    await t.captureStdout(() => {
+      s.handleKey("", { sequence: "\x1b[<" });
+      t.eq(s._mouseBuf, "");
+      s.handleKey("x", {});
+    });
+    t.eq(s._mouseBuf, null);
+    t.eq(s.input, "x", "le texte normal reprend après une séquence cassée");
+  });
+
+  test("modale : navigation, filtrage et sélection", async (t) => {
+    const s = makeScreen(t, { cols: 100, rows: 30 });
+    let picked = null;
+    const items = Array.from({ length: 30 }, (_, i) => ({ label: "item " + i, value: "v" + i }));
+    await t.captureStdout(() => s.openModal("Commandes", items, (v) => { picked = v; }));
+    let out = await renderPlain(t, s);
+    t.includes(out, "◆ Commandes");
+    t.includes(out, "❯ item 0");
+    t.includes(out, "1/30");
+    await t.captureStdout(() => { for (let i = 0; i < 25; i++) s.handleKey("", { name: "down" }); });
+    t.eq(s.modal.sel, 25);
+    out = await renderPlain(t, s);
+    t.includes(out, "26/30");
+    t.includes(out, "❯ item 25");
+    t.ok(frameLines(out).every((l) => l.length <= 100), "largeur de la modale");
+    await t.captureStdout(() => s.handleKey("", { name: "return" }));
+    t.eq(picked, "v25");
+    t.eq(s.modal, null, "modale fermée après validation");
+    await t.captureStdout(() => s.openModal("Filtre", items, null, true));
+    out = await renderPlain(t, s);
+    t.includes(out, "1/30", "compteur visible même avec le filtre");
+    await t.captureStdout(() => { for (const ch of "29") s.handleKey(ch, {}); });
+    t.eq(s.modal.filter, "29");
+    t.eq(s.modalItems().length, 1, "filtre sur les libellés");
+    t.eq(s.modalItems()[0].value, "v29");
+    await t.captureStdout(() => s.handleKey("", { name: "escape" }));
+    t.ok(s.modal && s.modal.filter === "", "Échap efface d'abord le filtre");
+    await t.captureStdout(() => s.handleKey("", { name: "escape" }));
+    t.eq(s.modal, null, "Échap ferme la modale");
+    const tiny = makeScreen(t, { cols: 20, rows: 16 });
+    await t.captureStdout(() => tiny.openModal("Choix", items, null, true));
+    const tinyOut = await renderPlain(t, tiny);
+    t.ok(frameLines(tinyOut).every((l) => l.length <= 20), "modale étroite sans débordement");
+    t.includes(tinyOut, "1/30", "compteur visible en modale étroite");
+    await t.captureStdout(() => tiny.handleKey("", { name: "escape" }));
+  });
+
+  test("confirmation : touches o/t/N et largeur respectée", async (t) => {
+    const s = makeScreen(t, { cols: 80, rows: 24 });
+    let p;
+    const out = await t.captureStdout(() => { p = s.confirm("Écrire hello.txt ?", true); });
+    const txt = plain(out);
+    t.includes(txt, "? Écrire hello.txt ?");
+    t.ok(/\bo\b/.test(txt) && /\bt\b/.test(txt) && /\bN\b/.test(txt), "touches o/t/N affichées");
+    await t.captureStdout(() => s.handleKey("o", { name: "o" }));
+    t.eq(await p, true, "o accepte");
+    await t.captureStdout(() => { p = s.confirm("Exécuter ?", true); });
+    await t.captureStdout(() => s.handleKey("t", { name: "t" }));
+    t.eq(await p, "always", "t accepte toujours");
+    await t.captureStdout(() => { p = s.confirm("Ouvrir ?", false); });
+    await t.captureStdout(() => s.handleKey("", { name: "escape" }));
+    t.eq(await p, false, "Échap refuse");
+    const narrow = makeScreen(t, { cols: 14, rows: 12 });
+    const outN = await t.captureStdout(() => { narrow.confirm("Écrire un fichier très long ?", true); });
+    const rowsN = frameLines(outN);
+    t.ok(rowsN.every((l) => l.length <= 14), "confirmation étroite sans débordement");
+    await t.captureStdout(() => narrow.resolveConfirm(false));
+  });
+
+  test("panneaux : sessions, compte et API", async (t) => {
+    const s = makeScreen(t, { cols: 100, rows: 30 });
+    s.sidebar = true;
+    s.sessionsCache = [
+      { session_id: "abcdef1234567890", usage_percent: 40 },
+      { session_id: "9876543210abcdef", usage_percent: 0 },
+    ];
+    let out = await renderPlain(t, s);
+    t.includes(out, "Sessions (2)");
+    t.includes(out, "1 abcdef12");
+    t.includes(out, "2 98765432");
+    t.includes(out, "▏");
+    s.sidebar = false; s.account = true; s.accountCache = { sessions: 2 }; s.quotaText = "AutoAI";
+    out = await renderPlain(t, s);
+    t.includes(out, "sans compte VTH");
+    t.includes(out, "AutoAI");
+    t.includes(out, "F3 fermer");
+    s.account = false; s.apiPanel = true;
+    out = await renderPlain(t, s);
+    t.includes(out, "API Actuelle : AutoAI");
+    t.includes(out, "reason : VTH AI est down");
+    t.includes(out, "AutoAI est un produit de VTH AI");
+    t.includes(out, "F2 fermer");
+    const small = makeScreen(t, { cols: 40, rows: 14 });
+    small.apiPanel = true;
+    const o = await renderPlain(t, small);
+    t.ok(frameLines(o).every((l) => l.length <= 40), "panneau API tient en 40 colonnes");
+  });
+
+  test("saisie : complétion, historique et retour à la ligne", async (t) => {
+    const s = makeScreen(t, { cols: 50, rows: 20 });
+    await t.captureStdout(() => {
+      s.input = "/up"; s.cursor = s.input.length; s.updateCompletion();
+    });
+    t.ok(s.completion && s.completion.items.some((it) => it.insert === "/update "), "/update proposé");
+    await t.captureStdout(() => s.acceptCompletion());
+    t.eq(s.input, "/update ", "Tab accepte la complétion");
+    await t.captureStdout(() => {
+      s.input = "ligne une\nligne deux"; s.cursor = s.input.length; s.updateCompletion();
+    });
+    const out = await renderPlain(t, s);
+    t.includes(out, "ligne une");
+    t.includes(out, "ligne deux");
+    t.ok(frameLines(out).every((l) => l.length <= 50), "saisie multiligne dans la largeur");
+    s.hist = ["un", "deux"]; s.histIdx = -1; s.input = "brouillon";
+    await t.captureStdout(() => {
+      s.histPrev(); s.histPrev();
+      t.eq(s.input, "un");
+      s.histNext(); s.histNext();
+    });
+    t.eq(s.input, "brouillon", "historique : retour au brouillon");
+  });
+
+  test("aide et commandes attendues", async (t) => {
+    const s = makeScreen(t, { cols: 90, rows: 26 });
+    const out = await t.captureStdout(() => s.openHelp());
+    const txt = plain(out);
+    t.includes(txt, "Aide — raccourcis");
+    t.includes(txt, "file d'attente");
+    t.includes(txt, "PgUp PgDn");
+    const names = COMMANDS.map((c) => c.name);
+    for (const cmd of ["/help", "/new", "/effort", "/queue", "/update", "/copy", "/export", "/theme"]) {
+      t.includes(names, cmd, "commande déclarée " + cmd);
+    }
+    t.eq(new Set(names).size, names.length, "noms de commandes uniques");
+    t.ok(COMMANDS.every((c) => typeof c.desc === "string" && c.desc.length > 0), "chaque commande a une description");
+  });
+});
+
+// =====================================================================
+// 6. Version, bundle et CI
+// =====================================================================
+group("version, bundle et CI", () => {
+  test("la version de package.json est valide et injectée dans les prompts", (t) => {
+    t.match(pkg.version, /^\d+(\.\d+)+$/, "version numérique pointée");
+    t.eq(PKG.version, pkg.version, "PKG.version = package.json");
+    t.includes(autoaiSystemPrompt("français"), "AuraCode (version " + pkg.version + ")");
+    t.includes(SYSTEM, "AuraCode (version " + pkg.version + ")");
+  });
+
+  test("les User-Agent utilisent la version courante", (t) => {
+    const src = readSrc("shared.js");
+    t.notMatch(src, /AuraCode\/1\.4/, "plus de version figée");
+    t.eq((src.match(/AuraCode\/\$\{PKG\.version\}/g) || []).length, 3, "3 User-Agent dynamiques");
+  });
+
+  test("le bundle est identique à la sortie de scripts/bundle.js", (t) => {
+    const { build } = require(path.join(REPO, "scripts", "bundle.js"));
+    const expected = build();
+    const bundle = fs.readFileSync(path.join(ROOT, "bin", "auracode.js"), "utf8");
+    t.eq(bundle.length, expected.length, "taille identique à scripts/bundle.js");
+    if (bundle !== expected) {
+      let i = 0;
+      while (i < bundle.length && bundle[i] === expected[i]) i++;
+      t.fail("bundle désynchronisé avec les sources (relance `node scripts/bundle.js`) — premier écart à l'octet " + i);
+    }
+    t.ok(bundle === expected, "bundle à jour avec les sources");
+    t.includes(bundle, `const PKG = { version: "${pkg.version}" };`, "version du bundle");
+    t.includes(bundle, `version: "${pkg.version}"`, "format attendu par build-exe.js");
+  });
+
+  test("le binaire répond à --version et --help", (t) => {
+    const bin = path.join(ROOT, "bin", "auracode.js");
+    const env = { ...process.env, HOME: FAKE_HOME, USERPROFILE: FAKE_HOME };
+    const version = execFileSync(process.execPath, [bin, "--version"], { encoding: "utf8", env }).trim();
+    t.match(version, new RegExp("^" + escapeRe(pkg.version) + " \\(build [0-9a-f]{8}\\)$"), "--version");
+    const help = execFileSync(process.execPath, [bin, "--help"], { encoding: "utf8", env });
+    t.includes(help, "AuraCode v" + pkg.version);
+    t.includes(help, "AutoAI");
+    t.includes(help, "produit de VTH AI");
+    t.includes(help, AUTOAI_PRODUCT);
+    t.includes(help, AUTOAI_VENDOR);
+  });
+
+  test("les workflows CI lancent le harnais", (t) => {
+    const release = fs.readFileSync(path.join(REPO, ".github", "workflows", "release-exe.yml"), "utf8");
+    t.includes(release, "node cli/test-aura.js", "release-exe.yml lance les tests");
+    t.ok(release.indexOf("node cli/test-aura.js") < release.indexOf("node scripts/build-exe.js"), "tests avant le build");
+    const publish = fs.readFileSync(path.join(REPO, ".github", "workflows", "publish.yml"), "utf8");
+    t.includes(publish, "node test-aura.js", "publish.yml lance les tests");
+  });
+});
+
+// ---------- Lancement ----------
+harness.run().catch((e) => {
+  console.error("Erreur du harnais :", e);
+  process.exitCode = 1;
+});

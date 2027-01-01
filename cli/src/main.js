@@ -31,15 +31,7 @@ async function runTUI(state, updateAvailable) {
   screen.onQuickSwitch = () => screen.onLine("/conv");
   screen.saveRules = saveRules;
   // Commandes traitées tout de suite même quand Aura travaille (le reste va dans la file).
-  screen.onBusyCommand = (line) => {
-    if (/^\/queue\s+(clear|vider|vide|reset)\s*$/i.test(line)) {
-      const n = screen.queue.length;
-      screen.queue = [];
-      screen.sys(n ? `File d'attente vidée (${n}).` : "File d'attente déjà vide.");
-      return true;
-    }
-    return false;
-  };
+  screen.onBusyCommand = (line) => handleBusyCommand(screen, line);
 
   screen.onLine = async (line) => {
     if (screen.pendingWrite && line !== "/end") {

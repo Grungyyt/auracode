@@ -8,10 +8,6 @@ const path = require("path");
 const ROOT = path.join(__dirname, "..", "cli");
 const PARTS = ["shared.js", "backend.js", "ui.js", "main.js"];
 
-// Version unique : cli/package.json. Injectée dans le bundle (PKG) pour que
-// bin/auracode.js et build-exe.js soient toujours synchronisés.
-const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-
 const BANNER = [
   "#!/usr/bin/env node",
   "/* AuraCode — agent terminal propulsé par AutoAI (https://autoai.vth-game.fun/v1), produit de VTH AI.",
@@ -23,15 +19,27 @@ const BANNER = [
   "",
 ].join("\n");
 
-let out = BANNER;
-for (const p of PARTS) {
-  let src = fs.readFileSync(path.join(ROOT, "src", p), "utf8").replace(/\s+$/, "");
-  if (p === "shared.js") {
-    src = src.replace(/const PKG = \{ version: "[^"]*" \};/, `const PKG = { version: "${pkg.version}" };`);
+// Construit le bundle en mémoire (utilisé par le script et par les tests).
+function build() {
+  // Version unique : cli/package.json. Injectée dans le bundle (PKG) pour que
+  // bin/auracode.js et build-exe.js soient toujours synchronisés.
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  let out = BANNER;
+  for (const p of PARTS) {
+    let src = fs.readFileSync(path.join(ROOT, "src", p), "utf8").replace(/\s+$/, "");
+    if (p === "shared.js") {
+      src = src.replace(/const PKG = \{ version: "[^"]*" \};/, `const PKG = { version: "${pkg.version}" };`);
+    }
+    if (!src) throw new Error("morceau vide : " + p);
+    out += src + "\n";
   }
-  if (!src) throw new Error("morceau vide : " + p);
-  out += src + "\n";
+  if (!out.endsWith("\n")) out += "\n";
+  return out;
 }
-if (!out.endsWith("\n")) out += "\n";
-fs.writeFileSync(path.join(ROOT, "bin", "auracode.js"), out);
-console.log("OK: cli/bin/auracode.js régénéré depuis " + PARTS.join(", "));
+
+if (require.main === module) {
+  fs.writeFileSync(path.join(ROOT, "bin", "auracode.js"), build());
+  console.log("OK: cli/bin/auracode.js régénéré depuis " + PARTS.join(", "));
+}
+
+module.exports = { build, PARTS };

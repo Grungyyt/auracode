@@ -57,4 +57,5 @@ auracode
 - `cli/bin/auracode.js` : FICHIER GÉNÉRÉ (bundle) — ne pas éditer, lancer `npm run build` dans `cli/` après chaque modif de `src/`.
 - `web/` : la landing page (Vercel).
 - `scripts/build-exe.js` : construit `auracode.exe` via Node SEA (optionnel).
+- Tests : `node cli/test-aura.js` (harnais maison, sans réseau réel, HOME isolé). Options : `--filter mot`, `--list`, `--verbose`, `--bail`, `--timeout ms`.
 - Un push sur `main` avec une nouvelle version dans `cli/package.json` publie le `.exe` et la release GitHub automatiquement (un tag `vX.Y.Z` déclenche aussi le build).

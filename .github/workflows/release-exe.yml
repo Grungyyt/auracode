@@ -18,6 +18,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Tests unitaires (harnais AuraCode)
+        run: node cli/test-aura.js
       - name: Resout le tag a publier
         id: ver
         shell: pwsh

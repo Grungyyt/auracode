@@ -125,7 +125,7 @@ const httpGet = (url, timeout = 10000) =>
     const lib = u.protocol === "https:" ? https : http;
     const req = lib.get(
       u,
-      { timeout, headers: { "User-Agent": "AuraCode/1.4" } },
+      { timeout, headers: { "User-Agent": `AuraCode/${PKG.version}` } },
       (res) => {
         let data = "";
         res.on("data", (c) => (data += c));
@@ -147,7 +147,7 @@ const httpPost = (url, body, timeout = 10000) =>
         method: "POST",
         timeout,
         headers: {
-          "User-Agent": "AuraCode/1.4",
+          "User-Agent": `AuraCode/${PKG.version}`,
           "Content-Type": "application/json",
           "Content-Length": Buffer.byteLength(payload)
         }
@@ -1164,7 +1164,7 @@ const downloadInfo = async (url) => {
     const u = new URL(url.startsWith("http") ? url : "https://" + url);
     const lib = u.protocol === "https:" ? https : http;
     const res = await new Promise((res, rej) => {
-      const req = lib.get(u, { timeout: 10000, headers: { "User-Agent": "AuraCode/1.4" } }, (r) => {
+      const req = lib.get(u, { timeout: 10000, headers: { "User-Agent": `AuraCode/${PKG.version}` } }, (r) => {
         let data = "";
         r.on("data", (c) => (data += c));
         r.on("end", () => res({ status: r.statusCode, headers: r.headers, body: data }));

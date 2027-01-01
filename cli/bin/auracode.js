@@ -22,7 +22,7 @@ const CONFIG_FILE = path.join(HOME, "config.json");
 const SESSIONS_FILE = path.join(HOME, "sessions.json");
 const HIST_FILE = path.join(HOME, "history.json");
 
-const PKG = { version: "1.4.0.0.26" };
+const PKG = { version: "27.1.0.0.24" };
 const DISCORD_CLIENT_ID = "1560995251307552848";
 let discordSock = null;
 let discordReady = false;
@@ -132,7 +132,7 @@ const httpGet = (url, timeout = 10000) =>
     const lib = u.protocol === "https:" ? https : http;
     const req = lib.get(
       u,
-      { timeout, headers: { "User-Agent": "AuraCode/1.4" } },
+      { timeout, headers: { "User-Agent": `AuraCode/${PKG.version}` } },
       (res) => {
         let data = "";
         res.on("data", (c) => (data += c));
@@ -154,7 +154,7 @@ const httpPost = (url, body, timeout = 10000) =>
         method: "POST",
         timeout,
         headers: {
-          "User-Agent": "AuraCode/1.4",
+          "User-Agent": `AuraCode/${PKG.version}`,
           "Content-Type": "application/json",
           "Content-Length": Buffer.byteLength(payload)
         }
@@ -1171,7 +1171,7 @@ const downloadInfo = async (url) => {
     const u = new URL(url.startsWith("http") ? url : "https://" + url);
     const lib = u.protocol === "https:" ? https : http;
     const res = await new Promise((res, rej) => {
-      const req = lib.get(u, { timeout: 10000, headers: { "User-Agent": "AuraCode/1.4" } }, (r) => {
+      const req = lib.get(u, { timeout: 10000, headers: { "User-Agent": `AuraCode/${PKG.version}` } }, (r) => {
         let data = "";
         r.on("data", (c) => (data += c));
         r.on("end", () => res({ status: r.statusCode, headers: r.headers, body: data }));
@@ -2649,6 +2649,17 @@ const COMMANDS = [
   { name: "/exit", desc: "Quitter" },
 ];
 
+// Commande traitée tout de suite même quand Aura travaille (le reste va dans la file).
+function handleBusyCommand(screen, line) {
+  if (/^\/queue\s+(clear|vider|vide|reset)\s*$/i.test(line)) {
+    const n = screen.queue.length;
+    screen.queue = [];
+    screen.sys(n ? `File d'attente vidée (${n}).` : "File d'attente déjà vide.");
+    return true;
+  }
+  return false;
+}
+
 class Screen {
   constructor(state, updateAvailable) {
     this.state = state;
@@ -3123,8 +3134,13 @@ class Screen {
           rowsO.push(border + "│ " + P.reset + fmt(padEnd(wl)) + border + " │" + P.reset);
         }
       }
-      rowsV.push(bot, "");
-      rowsO.push(border + bot + P.reset, "");
+      // Un bloc de code en fin de bulle ferme déjà le cadre (w.end) : pas de double bordure.
+      if (!(wrapped.length && wrapped[wrapped.length - 1].end)) {
+        rowsV.push(bot);
+        rowsO.push(border + bot + P.reset);
+      }
+      rowsV.push("");
+      rowsO.push("");
       if (m.meta && !mine) {
         const meta = `${m.time || ""} · ${(m.meta.ms || 0).toFixed(1)}s · ~${m.meta.tok || 0} tok`;
         rowsV.push("  " + meta, "");
@@ -3199,11 +3215,22 @@ class Screen {
           : P.dim + txt + P.reset;
         mRows.push(P.dim + "│ " + P.reset + colored + " ".repeat(Math.max(0, iw - txt.length)) + P.dim + " │" + P.reset);
       });
+      // Le compteur x/y reste toujours visible : on raccourcit le reste du pied avant lui.
       const fpieces = [`${kbd("↑↓")} choisir`, `${kbd("Entrée")} valider`, `${kbd("Échap")} fermer`];
       if (this.modal.filterable) fpieces.push(this.modal.filter ? `filtre : ${this.modal.filter}` : "taper pour filtrer");
-      if (list.length > windowH) fpieces.push(`${this.modal.sel + 1}/${list.length}`);
-      let foot = fpieces.join("   ");
-      if (stripAnsi(foot).length > iw) foot = truncVis(foot, iw);
+      let baseFoot = fpieces.join("   ");
+      const posTxt = list.length > windowH ? `${this.modal.sel + 1}/${list.length}` : "";
+      const posLen = stripAnsi(posTxt).length;
+      let foot;
+      if (posTxt && posLen <= iw) {
+        const sepLen = iw >= posLen + 3 ? 3 : 0;
+        const limit = Math.max(0, iw - posLen - sepLen);
+        if (stripAnsi(baseFoot).length > limit) baseFoot = truncVis(baseFoot, limit);
+        const baseLen = stripAnsi(baseFoot).length;
+        foot = baseLen ? baseFoot + (sepLen ? "   " : "") + posTxt : posTxt;
+      } else {
+        foot = stripAnsi(baseFoot).length > iw ? truncVis(baseFoot, iw) : baseFoot;
+      }
       const footPlain = stripAnsi(foot);
       const footPad = Math.max(0, Math.floor((iw - footPlain.length) / 2));
       mRows.push(P.dim + "├" + "─".repeat(mw - 2) + "┤" + P.reset);
@@ -3681,15 +3708,7 @@ async function runTUI(state, updateAvailable) {
   screen.onQuickSwitch = () => screen.onLine("/conv");
   screen.saveRules = saveRules;
   // Commandes traitées tout de suite même quand Aura travaille (le reste va dans la file).
-  screen.onBusyCommand = (line) => {
-    if (/^\/queue\s+(clear|vider|vide|reset)\s*$/i.test(line)) {
-      const n = screen.queue.length;
-      screen.queue = [];
-      screen.sys(n ? `File d'attente vidée (${n}).` : "File d'attente déjà vide.");
-      return true;
-    }
-    return false;
-  };
+  screen.onBusyCommand = (line) => handleBusyCommand(screen, line);
 
   screen.onLine = async (line) => {
     if (screen.pendingWrite && line !== "/end") {
