@@ -70,6 +70,7 @@ const EXPORTS = [
   "notifClean", "extractQuestion", "replyAsksQuestion", "notifTerminalSeq", "notifCommand", "sendNotification", "notifyTaskDone", "notifyTurnEnd", "notifyQuestion",
   "Screen", "COMMANDS", "handleBusyCommand", "CONFIG_FILE",
   "findClickTargets", "wrapLines", "openPath", "underlineSpans",
+  "buildExeRelaunchPs", "updateRelaunchPlan", "updateProgressPct", "runUpdateAnimation",
   "newYear2027Party", "NEW_YEAR_2027_TITLE", "fireworksTitleCells",
   "webSearch", "webReadUrl", "webFetchPage", "webParseDdgLite", "webParseBing", "webCleanResultUrl", "webHtmlToText", "webNormUrl",
 ];
@@ -101,6 +102,7 @@ const {
   notifClean, extractQuestion, replyAsksQuestion, notifTerminalSeq, notifCommand, sendNotification, notifyTaskDone, notifyTurnEnd, notifyQuestion,
   Screen, COMMANDS, handleBusyCommand, CONFIG_FILE,
   findClickTargets, wrapLines, openPath, underlineSpans,
+  buildExeRelaunchPs, updateRelaunchPlan, updateProgressPct, runUpdateAnimation,
   newYear2027Party, NEW_YEAR_2027_TITLE, fireworksTitleCells,
   webSearch, webReadUrl, webFetchPage, webParseDdgLite, webParseBing, webCleanResultUrl, webHtmlToText, webNormUrl,
 } = app;
@@ -696,11 +698,38 @@ group("mise à jour (checkUpdate / selfUpdate)", () => {
       if (url.startsWith(rawBase + "/cli/bin/auracode.js?t=")) return textResponse("// AuraCode " + nextVersion + "\n");
       return undefined;
     });
-    const out = await f.inst.selfUpdate(true);
+    const stages = [], results = [];
+    const out = await f.inst.selfUpdate(true, { onStage: (s) => stages.push(s), onResult: (r) => results.push(r) });
     t.includes(out, "Mise à jour depuis GitHub...");
     t.includes(out, "Mis à jour vers " + nextVersion);
+    t.includes(out, "Quitte (Ctrl+C) et relance auracode.");
     t.eq(mock.calls.length, 2);
     t.eq(JSON.parse(fs.readFileSync(path.join(f.root, "package.json"), "utf8")).version, nextVersion);
+    t.eq(fs.readFileSync(f.bin, "utf8"), "// AuraCode " + nextVersion + "\n");
+    t.includes(stages.join("|"), "Vérification de la version…");
+    t.includes(stages.join("|"), "Téléchargement de la version " + nextVersion + "…");
+    t.includes(stages.join("|"), "Installation des fichiers…");
+    t.includes(stages.join("|"), "Mise à jour terminée");
+    t.eq(results.length, 1, "un statut structuré est envoyé");
+    t.eq(results[0].status, "updated");
+    t.eq(results[0].version, nextVersion);
+    t.eq(results[0].deferred, false);
+    t.eq(results[0].text, out);
+  });
+
+  test("selfUpdate (script, deferRestart) annonce le redémarrage et renvoie updated", async (t) => {
+    const f = fakeInstall(t);
+    t.mockFetch((url) => {
+      if (url.startsWith(rawUrl + "?t=")) return jsonResponse({ version: nextVersion });
+      if (url.startsWith(rawBase + "/cli/bin/auracode.js?t=")) return textResponse("// AuraCode " + nextVersion + "\n");
+      return undefined;
+    });
+    const results = [];
+    const out = await f.inst.selfUpdate(true, { deferRestart: true, onResult: (r) => results.push(r) });
+    t.includes(out, "Mis à jour vers " + nextVersion + ". Redémarrage...");
+    t.ok(!out.includes("Quitte (Ctrl+C)"), "pas de consigne manuelle quand /update relance");
+    t.eq(results[0].status, "updated");
+    t.eq(results[0].deferred, true);
     t.eq(fs.readFileSync(f.bin, "utf8"), "// AuraCode " + nextVersion + "\n");
   });
 
@@ -710,10 +739,13 @@ group("mise à jour (checkUpdate / selfUpdate)", () => {
       if (url.startsWith(rawUrl + "?t=")) return jsonResponse({ version: pkg.version });
       return undefined;
     });
-    const out = await f.inst.selfUpdate(true);
+    const results = [];
+    const out = await f.inst.selfUpdate(true, { onResult: (r) => results.push(r) });
     t.includes(out, "Déjà à jour (" + pkg.version + ")");
     t.eq(mock.calls.length, 1, "pas de téléchargement du bundle");
     t.eq(fs.readFileSync(f.bin, "utf8"), f.oldBundle, "binaire inchangé");
+    t.eq(results[0].status, "uptodate");
+    t.eq(results[0].version, pkg.version);
   });
 
   test("selfUpdate (script) refuse un bundle invalide", async (t) => {
@@ -736,9 +768,133 @@ group("mise à jour (checkUpdate / selfUpdate)", () => {
       if (url.startsWith(rawUrl + "?t=")) return jsonResponse({ error: "nope" }, 404);
       return undefined;
     });
-    const out = await f.inst.selfUpdate(true);
+    const results = [];
+    const out = await f.inst.selfUpdate(true, { onResult: (r) => results.push(r) });
     t.includes(out, "Échec : HTTP 404");
     t.eq(fs.readFileSync(f.bin, "utf8"), f.oldBundle);
+    t.eq(results[0].status, "error");
+    t.includes(results[0].error, "HTTP 404");
+  });
+
+  test("updateRelaunchPlan prépare la relance (.exe Windows ou script Node)", (t) => {
+    const exe = updateRelaunchPlan({ platform: "win32", execPath: "C:\\AuraCode\\auracode.exe", argv: ["C:\\AuraCode\\auracode.exe", "--effort", "high"] });
+    t.eq(exe.kind, "exe");
+    t.eq(exe.execPath, "C:\\AuraCode\\auracode.exe");
+    t.deepEq(exe.args, ["--effort", "high"], "mêmes arguments pour l'exe");
+    const node = updateRelaunchPlan({ platform: "linux", execPath: "/usr/bin/node", argv: ["/usr/bin/node", "/opt/auracode/cli/bin/auracode.js", "--x"] });
+    t.eq(node.kind, "node");
+    t.eq(node.script, "/opt/auracode/cli/bin/auracode.js");
+    t.deepEq(node.args, ["/opt/auracode/cli/bin/auracode.js", "--x"], "script Node + arguments");
+    const winNode = updateRelaunchPlan({ platform: "win32", execPath: "C:\\Program Files\\nodejs\\node.exe", argv: ["node.exe", "C:\\npm\\auracode.js", "arg"] });
+    t.eq(winNode.kind, "node");
+    t.deepEq(winNode.args, ["C:\\npm\\auracode.js", "arg"], "mode npm Windows relancé par Node");
+  });
+
+  test("buildExeRelaunchPs : script PowerShell caché, échange .new et relance", (t) => {
+    const ps = buildExeRelaunchPs({ exePath: "C:\\Aura Code\\auracode.exe", tmp: "C:\\Aura Code\\auracode.exe.new", pid: 4321 });
+    t.includes(ps, "Wait-Process -Id 4321");
+    t.includes(ps, "Move-Item -Force $n $p");
+    t.includes(ps, "$n='C:\\Aura Code\\auracode.exe.new'");
+    t.includes(ps, "Start-Process $p");
+    const direct = buildExeRelaunchPs({ exePath: "C:\\Aura\\auracode.exe", pid: 7 });
+    t.includes(direct, "Wait-Process -Id 7");
+    t.ok(!/Move-Item/.test(direct), "pas d'échange sans fichier .new");
+    t.includes(direct, "Start-Process 'C:\\Aura\\auracode.exe'");
+    const quoted = buildExeRelaunchPs({ exePath: "C:\\O'Brien\\auracode.exe", tmp: "", pid: 0 });
+    t.includes(quoted, "'C:\\O''Brien\\auracode.exe'", "apostrophe PowerShell doublée");
+    t.ok(!/Wait-Process/.test(quoted), "pas d'attente sans PID");
+  });
+
+  test("updateProgressPct : 0→95 % sur la durée minimale puis 95→100 %", (t) => {
+    t.eq(updateProgressPct(0, 3000, null), 0);
+    const mid = updateProgressPct(1500, 3000, null);
+    t.ok(mid > 0 && mid < 95, "progression intermédiaire");
+    t.eq(updateProgressPct(3000, 3000, null), 95, "95 % à la fin de la durée minimale");
+    t.eq(updateProgressPct(5000, 3000, null), 95, "plafonne à 95 % si le travail continue");
+    t.eq(updateProgressPct(3000, 3000, 3000, 320), 95);
+    const fin = updateProgressPct(3160, 3000, 3000, 320);
+    t.ok(fin > 95 && fin < 100, "finition progressive");
+    t.eq(updateProgressPct(3320, 3000, 3000, 320), 100, "100 % après la finition");
+    const slowFin = updateProgressPct(5160, 3000, 5000, 320);
+    t.ok(slowFin > 95 && slowFin < 100, "travail long : finition après 95 %");
+    t.eq(updateProgressPct(5320, 3000, 5000, 320), 100);
+  });
+
+  test("runUpdateAnimation : plusieurs trames, durée minimale, travail long et erreur", async (t) => {
+    const screen = { render() { frames.push({ ...(this.updatePanel || {}) }); } };
+    const frames = [];
+    const res = await runUpdateAnimation(screen, Promise.resolve("ok"), { minMs: 90, finishMs: 20, frameMs: 10, getStage: () => "Test en cours…" });
+    t.eq(res.result, "ok");
+    t.eq(res.cancelled, false);
+    t.ok(res.elapsedMs >= 105, "durée minimale + finition respectées (" + res.elapsedMs + " ms)");
+    t.ok(frames.length >= 3, "plusieurs trames d'animation (" + frames.length + ")");
+    t.ok(frames.every((f, i) => i === 0 || f.pct >= frames[i - 1].pct), "progression croissante");
+    t.ok(frames.some((f) => f.stage === "Test en cours…"), "étape du travail affichée");
+    t.ok(frames.some((f) => /Redémarrage/.test(f.stage)), "étape redémarrage affichée");
+    t.eq(frames[frames.length - 1].pct, 100, "dernière trame à 100 %");
+    const slowFrames = [];
+    const screen2 = { render() { slowFrames.push({ ...(this.updatePanel || {}) }); } };
+    const slow = new Promise((r) => setTimeout(() => r("lent"), 120));
+    const res2 = await runUpdateAnimation(screen2, slow, { minMs: 40, finishMs: 15, frameMs: 10 });
+    t.eq(res2.result, "lent");
+    t.ok(res2.elapsedMs >= 125, "attend la fin du travail (" + res2.elapsedMs + " ms)");
+    t.ok(slowFrames.some((f) => f.pct === 95), "barre plafonnée à 95 % en attendant");
+    t.eq(slowFrames[slowFrames.length - 1].pct, 100);
+    const errFrames = [];
+    const screen3 = { render() { errFrames.push({ ...(this.updatePanel || {}) }); } };
+    const res3 = await runUpdateAnimation(screen3, Promise.reject(new Error("boum")), { minMs: 20, finishMs: 10, frameMs: 5 });
+    t.ok(res3.error && /boum/.test(res3.error.message), "erreur remontée");
+    t.eq(res3.failed, true, "échec signalé");
+    t.eq(errFrames[errFrames.length - 1].pct, 95, "pas de 100 % en cas d'échec");
+    t.ok(/Échec de la mise à jour/.test(errFrames[errFrames.length - 1].stage), "étape échec affichée");
+    t.ok(!errFrames.some((f) => /Redémarrage/.test(f.stage)), "pas d'étape redémarrage sur échec");
+    const failFrames = [];
+    const screen4 = { render() { failFrames.push({ ...(this.updatePanel || {}) }); } };
+    const res4 = await runUpdateAnimation(screen4, Promise.resolve("Échec : HTTP 500"), { minMs: 25, finishMs: 10, frameMs: 5, isFailure: (r) => /^Échec/.test(String(r)) });
+    t.eq(res4.failed, true, "échec détecté sur le résultat texte");
+    t.ok(res4.elapsedMs >= 25, "durée minimale respectée avant l'échec (" + res4.elapsedMs + " ms)");
+    t.ok(failFrames.every((f) => f.pct <= 95), "jamais 100 % sur échec");
+    t.ok(!failFrames.some((f) => /Redémarrage/.test(f.stage)), "pas de redémarrage sur échec");
+    t.ok(/Échec de la mise à jour/.test(failFrames[failFrames.length - 1].stage));
+    const src = readSrc("main.js");
+    t.includes(src, "runUpdateAnimation(screen, work, {", "le /update utilise l'animation");
+    t.includes(src, "minMs: 3000", "le /update de l'interface impose 3000 ms minimum");
+    t.includes(src, "finishMs: 320", "finition de la barre");
+    t.includes(src, "isFailure: () => Boolean(resultInfo && resultInfo.status === \"error\")", "statut structuré pour l'échec");
+    t.includes(src, "relaunchAuraCode(screen, { exeSwap })", "relance après mise à jour");
+  });
+
+  test("renderUpdatePanel tient dans un terminal étroit et bas", (t) => {
+    const s = Object.create(Screen.prototype);
+    const oldCols = process.stdout.columns, oldRows = process.stdout.rows, oldWrite = process.stdout.write;
+    const draw = (w, h, panel) => {
+      let out = "";
+      try {
+        process.stdout.columns = w; process.stdout.rows = h;
+        process.stdout.write = (chunk) => { out += String(chunk); return true; };
+        s.updatePanel = panel;
+        s.renderUpdatePanel();
+      } finally {
+        process.stdout.columns = oldCols; process.stdout.rows = oldRows; process.stdout.write = oldWrite;
+      }
+      return out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\r/g, "");
+    };
+    const panel = { title: "Mise à jour d'AuraCode", stage: "Téléchargement de la version 27.1.0.0.33…", pct: 42, elapsed: 1200, frame: 3 };
+    const plain = draw(24, 10, panel);
+    const rows = plain.split("\n");
+    for (const line of rows) t.ok(line.length <= 24, "ligne <= 24 colonnes (" + line.length + ") : " + JSON.stringify(line));
+    t.ok(rows.length <= 10, "pas plus de 10 lignes (" + rows.length + ") : pas de défilement");
+    t.includes(plain, "Mise à jour d'AuraCode");
+    t.includes(plain, "42 %");
+    t.includes(plain, "…", "étape tronquée avec ellipsis");
+    t.includes(plain, "█");
+    t.includes(plain, "░");
+    const tiny = draw(10, 6, panel);
+    const tinyRows = tiny.split("\n");
+    for (const line of tinyRows) t.ok(line.length <= 10, "ligne <= 10 colonnes (" + line.length + ") : " + JSON.stringify(line));
+    t.ok(tinyRows.length <= 6, "pas plus de 6 lignes (" + tinyRows.length + ")");
+    t.includes(tiny, "█");
+    t.includes(tiny, "░");
   });
 });
 

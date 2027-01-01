@@ -22,7 +22,7 @@ const CONFIG_FILE = path.join(HOME, "config.json");
 const SESSIONS_FILE = path.join(HOME, "sessions.json");
 const HIST_FILE = path.join(HOME, "history.json");
 
-const PKG = { version: "27.1.0.0.32" };
+const PKG = { version: "27.1.0.0.33" };
 const DISCORD_CLIENT_ID = "1560995251307552848";
 let discordSock = null;
 let discordReady = false;
@@ -600,6 +600,69 @@ function detectInstall() {
   try { exists = !!info.dir && fs.existsSync(info.dir); } catch { exists = false; }
   info.exists = exists;
   return info;
+}
+
+// Script PowerShell caché unique : attend la fin du processus AuraCode, échange l'exe si fourni, puis relance.
+function buildExeRelaunchPs(o) {
+  o = o || {};
+  const q = (s) => "'" + String(s == null ? "" : s).replace(/'/g, "''") + "'";
+  const pid = Math.max(0, Math.floor(Number(o.pid) || 0));
+  const exe = q(o.exePath || "");
+  const tmp = o.tmp ? String(o.tmp) : "";
+  const parts = [];
+  if (pid > 0) parts.push(`Wait-Process -Id ${pid} -ErrorAction SilentlyContinue;`);
+  if (tmp) {
+    parts.push(`$p=${exe}; $n=${q(tmp)}; $i=0; while ((Test-Path $p) -and ($i -lt 120)) { try { Move-Item -Force $n $p; break } catch { Start-Sleep -Milliseconds 500 }; $i++ };`);
+  }
+  parts.push(`Start-Process ${tmp ? "$p" : exe}`);
+  return parts.join(" ");
+}
+
+// Plan de relance après /update : exe Windows, ou script Node avec les mêmes arguments.
+function updateRelaunchPlan(o) {
+  o = o || {};
+  const platform = o.platform || process.platform;
+  const execPath = String(o.execPath || process.execPath || "");
+  const argv = Array.isArray(o.argv) ? o.argv : process.argv;
+  if (platform === "win32" && /auracode\.exe$/i.test(execPath)) {
+    return { kind: "exe", execPath, args: argv.slice(1), script: "" };
+  }
+  const script = argv[1] || "";
+  return { kind: "node", execPath, script, args: script ? [script, ...argv.slice(2)] : argv.slice(1) };
+}
+
+// Relance AuraCode après /update : échange l'exe Windows (si fourni) ou relance le script Node, puis quitte l'ancien processus.
+function relaunchAuraCode(screen, o) {
+  o = o || {};
+  const plan = updateRelaunchPlan(o.plan || {});
+  const { spawn } = require("child_process");
+  let child = null;
+  if (plan.kind === "exe") {
+    const ps = buildExeRelaunchPs({
+      exePath: plan.execPath,
+      tmp: o.exeSwap && o.exeSwap.tmp ? o.exeSwap.tmp : "",
+      pid: Number(o.pid) || process.pid,
+    });
+    try {
+      child = spawn("powershell", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps], { detached: true, stdio: "ignore", windowsHide: true });
+    } catch (e) {
+      return { plan, error: "PowerShell indisponible : " + (e && e.message ? e.message : e) };
+    }
+    if (child && typeof child.unref === "function") child.unref();
+  } else {
+    try {
+      child = spawn(plan.execPath, plan.args, { cwd: o.cwd || process.cwd(), env: o.env || process.env, stdio: "inherit" });
+    } catch (e) {
+      return { plan, error: "Lancement impossible : " + (e && e.message ? e.message : e) };
+    }
+    if (!child || !child.pid) return { plan, error: "Lancement impossible." };
+    if (typeof child.on === "function") child.on("error", () => {});
+    if (typeof child.unref === "function") child.unref();
+  }
+  try { if (screen && typeof screen.quit === "function") screen.quit(); } catch { /* ignore */ }
+  const ms = plan.kind === "exe" ? 300 : 250;
+  setTimeout(() => process.exit(0), ms);
+  return { plan, pid: child && child.pid };
 }
 
 // Plan de suppression. removePaths = fichiers/dossiers à supprimer (avec réessais),
@@ -2185,13 +2248,22 @@ async function checkUpdate() {
 }
 
 // Mise à jour : mode .exe via releases GitHub, mode script via fichiers du repo.
-async function selfUpdate(quiet = false) {
+// opts.onStage(étape) permet d'animer une barre de progression ; opts.deferRestart
+// laisse l'appelant relancer après l'animation (utilisé par /update).
+async function selfUpdate(quiet = false, opts = {}) {
   const lines = [];
   const say = (t) => { lines.push(t); if (!quiet) console.log(t); };
   const done = () => lines.join("\n");
+  const finish = (status, extra) => {
+    const text = done();
+    try { if (opts && typeof opts.onResult === "function") opts.onResult(Object.assign({ status, text }, extra || {})); } catch { /* ignore */ }
+    return text;
+  };
+  const stage = (label) => { try { if (opts && typeof opts.onStage === "function") opts.onStage(label); } catch { /* ignore */ } };
   const isExe = process.platform === "win32" && /auracode\.exe$/i.test(process.execPath);
   if (isExe) {
     say("Recherche de mise à jour...");
+    stage("Recherche de mise à jour…");
     let rel;
     try {
       const r = await fetch("https://api.github.com/Grungyyt/auracode/releases/latest", {
@@ -2200,42 +2272,62 @@ async function selfUpdate(quiet = false) {
       if (!r.ok) throw new Error("HTTP " + r.status);
       rel = await r.json();
     } catch (e) {
+      stage("Vérification impossible");
       say("Impossible de contacter GitHub (" + e.message + ").");
-      return done();
+      return finish("error", { error: "Impossible de contacter GitHub (" + e.message + ")." });
     }
     const latest = (rel.tag_name || "").replace(/^v/, "");
     if (!latest) {
+      stage("Mise à jour indisponible");
       say("Aucune release GitHub pour l'instant : réinstalle avec install.ps1 (mode script, toujours à jour).");
-      return done();
+      return finish("error", { error: "Aucune release GitHub." });
     }
     if (cmpVer(latest, PKG.version) <= 0) {
+      stage("Déjà à jour");
       say("Déjà à jour (" + PKG.version + ").");
-      return done();
+      return finish("uptodate", { version: PKG.version });
     }
     const asset = (rel.assets || []).find((a) => /auracode.*\.exe$/i.test(a.name));
-    if (!asset) { say("Aucun .exe dans la release " + rel.tag_name); return done(); }
+    if (!asset) { stage("Mise à jour indisponible"); say("Aucun .exe dans la release " + rel.tag_name); return finish("error", { error: "Aucun .exe dans la release." }); }
     const exePath = process.execPath;
     const tmp = exePath + ".new";
     say("Téléchargement " + latest + "...");
-    const dl = await fetch(asset.browser_download_url, { headers: { "User-Agent": "auracode" } });
-    fs.writeFileSync(tmp, Buffer.from(await dl.arrayBuffer()));
-    const ps = [
-      "$p='" + exePath + "'; $n='" + tmp + "'; $i=0;",
-      "while ((Test-Path $p) -and ($i -lt 120)) { try { Move-Item -Force $n $p; break } catch { Start-Sleep -Milliseconds 500 }; $i++ }",
-      "Start-Process $p;",
-    ].join(" ");
+    stage("Téléchargement de la version " + latest + "…");
+    try {
+      const dl = await fetch(asset.browser_download_url, { headers: { "User-Agent": "auracode" } });
+      if (!dl.ok) throw new Error("HTTP " + dl.status);
+      fs.writeFileSync(tmp, Buffer.from(await dl.arrayBuffer()));
+    } catch (e) {
+      stage("Échec de la mise à jour");
+      say("Échec : " + e.message);
+      return finish("error", { error: e.message });
+    }
+    stage("Installation de la mise à jour…");
+    if (opts && opts.deferRestart) {
+      try { if (typeof opts.onExeReady === "function") opts.onExeReady({ exePath, tmp, latest }); } catch { /* ignore */ }
+      stage("Mise à jour prête");
+      say("Mise à jour " + latest + " téléchargée. Redémarrage...");
+      return finish("updated", { version: latest, deferred: true });
+    }
+    const ps = buildExeRelaunchPs({ exePath, tmp, pid: process.pid });
     const { spawn } = require("child_process");
-    spawn("powershell", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps], {
-      detached: true, stdio: "ignore",
-    }).unref();
+    try {
+      const child = spawn("powershell", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps], { detached: true, stdio: "ignore" });
+      if (child && typeof child.unref === "function") child.unref();
+    } catch (e) {
+      stage("Échec de la mise à jour");
+      say("Échec : " + e.message);
+      return finish("error", { error: e.message });
+    }
     say("Mise à jour installée, redémarrage...");
     setTimeout(() => process.exit(0), 600);
-    return done();
+    return finish("updated", { version: latest, deferred: false });
   }
   // Mode script (install.ps1 / npm link) : re-télécharge les fichiers du repo.
   // Garde anti-downgrade : ne JAMAIS écraser par une version égale ou plus ancienne
   // (protège le dossier de dev si update est lancé depuis le repo).
   say("Mise à jour depuis GitHub...");
+  stage("Vérification de la version…");
   try {
     const base = "https://raw.githubusercontent.com/Grungyyt/auracode/main";
     const head = { "User-Agent": "auracode", "Cache-Control": "no-cache" };
@@ -2244,22 +2336,29 @@ async function selfUpdate(quiet = false) {
     if (!rpRes.ok) throw new Error("HTTP " + rpRes.status);
     const rp = await rpRes.json();
     if (!rp.version || cmpVer(rp.version, PKG.version) <= 0) {
+      stage("Déjà à jour");
       say("Déjà à jour (" + PKG.version + ").");
-      return done();
+      return finish("uptodate", { version: PKG.version });
     }
+    stage("Téléchargement de la version " + rp.version + "…");
     const jsRes = await fetch(sep(base + "/cli/bin/auracode.js"), { headers: head });
     if (!jsRes.ok) throw new Error("HTTP " + jsRes.status);
     const js = await jsRes.text();
     if (!js.includes("AuraCode")) throw new Error("Téléchargement invalide.");
+    stage("Installation des fichiers…");
     const dir = path.dirname(__filename);
     const rootDir = path.join(dir, "..");
     fs.writeFileSync(path.join(rootDir, "package.json"), JSON.stringify(rp, null, 2));
     fs.writeFileSync(__filename, js);
-    say("Mis à jour vers " + rp.version + ". Quitte (Ctrl+C) et relance auracode.");
+    stage("Mise à jour terminée");
+    const deferred = Boolean(opts && opts.deferRestart);
+    say("Mis à jour vers " + rp.version + (deferred ? ". Redémarrage..." : ". Quitte (Ctrl+C) et relance auracode."));
+    return finish("updated", { version: rp.version, deferred });
   } catch (e) {
+    stage("Échec de la mise à jour");
     say("Échec : " + e.message);
+    return finish("error", { error: e.message });
   }
-  return done();
 }
 
 // Historique local des conversations (AutoAI est sans état : la mémoire vit ici).
@@ -3797,7 +3896,7 @@ const COMMANDS = [
   { name: "/sysinfo", desc: "Infos du PC" },
   { name: "/copy", desc: "Copier une réponse : /copy [n]" },
   { name: "/export", desc: "Sauver en markdown : /export [fichier]" },
-  { name: "/update", desc: "Mettre à jour AuraCode" },
+  { name: "/update", desc: "Mettre à jour et relancer" },
   { name: "/uninstall", desc: "Désinstaller le programme" },
   { name: "/calc", desc: "Calculatrice : /calc (2+3)*4" },
   { name: "/meteo", desc: "Météo : /meteo [ville]" },
@@ -4108,6 +4207,67 @@ async function handleSkillsCommand(screen, arg) {
   screen.sys("Usage : /skills [list | install <id|lien.md|fichier.md> | import <fichier.md> | create | on <id> | off [id] | remove <id> | catalog | web]");
 }
 
+// Progression (%) de la barre de /update : 0→95 % sur la durée minimale, puis 95→100 % quand le travail est fini.
+const updateProgressPct = (elapsedMs, minMs, finishStartMs = null, finishMs = 320) => {
+  const min = Math.max(1, Number(minMs) || 3000);
+  const t = Math.max(0, Number(elapsedMs) || 0);
+  const start = finishStartMs == null ? t : Math.max(0, Number(finishStartMs) || 0);
+  const k0 = Math.min(1, start / min);
+  const base = 95 * (1 - Math.pow(1 - k0, 3));
+  if (finishStartMs == null) return Math.round(base);
+  const k = Math.min(1, Math.max(0, (t - start) / Math.max(1, Number(finishMs) || 320)));
+  return Math.round(base + (100 - base) * k);
+};
+
+// Anime la barre de mise à jour sur l'écran TUI ; attend la fin du travail ET au moins minMs (3000 par défaut).
+// En cas d'erreur : étape « Échec de la mise à jour… », barre plafonnée à 95 %, pas de 100 % ni de « Redémarrage ».
+async function runUpdateAnimation(screen, work, opts = {}) {
+  const minMs = Math.max(0, opts.minMs != null ? Number(opts.minMs) : 3000);
+  const finishMs = Math.max(1, opts.finishMs != null ? Number(opts.finishMs) : 320);
+  const frameMs = Math.max(1, opts.frameMs != null ? Number(opts.frameMs) : 70);
+  const title = opts.title || "Mise à jour d'AuraCode";
+  const doneStage = opts.doneStage || "Redémarrage d'AuraCode…";
+  const errorStage = opts.errorStage || "Échec de la mise à jour…";
+  const t0 = Date.now();
+  let workDone = false, workErr = null, result;
+  Promise.resolve(work).then((r) => { result = r; workDone = true; }, (e) => { workErr = e; workDone = true; });
+  let finishStart = null, frame = 0, failedFinal = false;
+  const getStage = () => {
+    try { return typeof opts.getStage === "function" ? String(opts.getStage() || "") : (opts.stage || "Recherche de mise à jour…"); }
+    catch { return "Mise à jour…"; }
+  };
+  for (;;) {
+    if (screen && screen.stopped) return { result, error: workErr, cancelled: true, failed: false, elapsedMs: Date.now() - t0 };
+    const now = Date.now();
+    const elapsed = now - t0;
+    const failed = workDone && (workErr || (typeof opts.isFailure === "function" && !!opts.isFailure(result)));
+    if (finishStart === null && workDone && elapsed >= minMs) {
+      if (failed) {
+        // Dernière trame d'échec (sans 100 % ni étape de redémarrage) puis fin de l'animation.
+        const pctErr = updateProgressPct(elapsed, minMs, null, finishMs);
+        if (screen) screen.updatePanel = { title, pct: pctErr, elapsed, frame, stage: errorStage };
+        if (screen && typeof screen.render === "function") screen.render();
+        failedFinal = true;
+        break;
+      }
+      finishStart = now;
+    }
+    const pct = updateProgressPct(elapsed, minMs, finishStart, finishMs);
+    const stage = failed ? errorStage : (finishStart !== null ? doneStage : getStage());
+    if (screen) screen.updatePanel = { title, pct, elapsed, frame, stage };
+    if (screen && typeof screen.render === "function") screen.render();
+    if (finishStart !== null && now - finishStart >= finishMs) break;
+    frame++;
+    await sleep(Math.min(frameMs, Math.max(1, finishMs)));
+  }
+  const elapsed = Date.now() - t0;
+  if (screen && !failedFinal) {
+    screen.updatePanel = { title, pct: 100, elapsed, frame, stage: doneStage };
+    if (typeof screen.render === "function") screen.render();
+  }
+  return { result, error: workErr, cancelled: false, failed: failedFinal, elapsedMs: elapsed };
+}
+
 class Screen {
   constructor(state, updateAvailable) {
     this.state = state;
@@ -4165,6 +4325,7 @@ class Screen {
     this.typeTimer = null;
     this.boundKey = null;
     this.boundResize = null;
+    this.updatePanel = null;
   }
 
   start() {
@@ -4564,7 +4725,59 @@ class Screen {
     } catch { this.quotaText = ""; this.quotaPct = 0; }
   }
 
+  renderUpdatePanel() {
+    // Plein écran animé pour /update : titre, étapes, fusée et barre de progression pastel.
+    // S'adapte aux terminaux étroits et bas (troncature, lignes décoratives retirées, pas de défilement).
+    const W = this.W = process.stdout.columns || 80;
+    const H = this.H = process.stdout.rows || 24;
+    const u = this.updatePanel || {};
+    const pct = Math.max(0, Math.min(100, Math.round(Number(u.pct) || 0)));
+    const frame = Math.max(0, Math.floor(Number(u.frame) || 0));
+    const barW = Math.max(1, Math.min(52, W - 8));
+    const filled = Math.round((pct / 100) * barW);
+    let bar = "";
+    for (let i = 0; i < barW; i++) {
+      if (i < filled) bar += pastelColor((i / Math.max(1, barW - 1)) * 260 + frame * 7) + "█";
+      else bar += P.dim + "░";
+    }
+    bar += P.reset;
+    const spins = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    const spin = W >= 8 ? spins[frame % spins.length] + " " : "";
+    const rawTitle = String(u.title || "Mise à jour d'AuraCode");
+    const title = rawTitle.length > W ? rawTitle.slice(0, Math.max(1, W)) : rawTitle;
+    const rawStage = String(u.stage || "Recherche de mise à jour…");
+    const maxStage = Math.max(1, W - spin.length);
+    const stage = rawStage.length > maxStage ? rawStage.slice(0, Math.max(1, maxStage - 1)) + "…" : rawStage;
+    const secs = ((Number(u.elapsed) || 0) / 1000).toFixed(1).replace(".", ",");
+    const center = (plainLen, out) => " ".repeat(Math.max(0, Math.floor((W - plainLen) / 2))) + out;
+    const boxOuter = barW + 4;
+    const rocketCol = Math.floor((pct / 100) * Math.max(0, barW - 1));
+    const above = " ".repeat(rocketCol) + P.bold + pastelColor(frame * 24) + "✦" + P.reset;
+    const titleLine = center(title.length, gradText(title));
+    const stageLine = center(spin.length + stage.length, P.lavender + spin + stage + P.reset);
+    const topLine = center(boxOuter, P.dim + "╭" + "─".repeat(barW + 2) + "╮" + P.reset);
+    const midLine = center(boxOuter, P.dim + "│ " + P.reset + bar + P.dim + " │" + P.reset);
+    const botLine = center(boxOuter, P.dim + "╰" + "─".repeat(barW + 2) + "╯" + P.reset);
+    const pctLine = center(5, P.bold + P.lemon + String(pct).padStart(3, " ") + " %" + P.reset);
+    const aboveLine = center(barW, above);
+    const foot = "AuraCode • " + secs + " s";
+    const footLine = center(foot.length, P.dim + foot + P.reset);
+    let lines;
+    if (H >= 12) lines = ["", titleLine, "", stageLine, "", aboveLine, topLine, midLine, botLine, pctLine, "", footLine];
+    else if (H >= 9) lines = ["", titleLine, stageLine, aboveLine, topLine, midLine, botLine, pctLine, footLine];
+    else lines = [titleLine, stageLine, topLine, midLine, botLine, pctLine];
+    if (lines.length > H) {
+      lines = H >= 6 ? lines.slice(0, H) : [titleLine, stageLine, topLine, midLine, botLine, pctLine].slice(0, Math.max(1, H - 1));
+    }
+    const topPad = Math.max(0, Math.floor((H - lines.length) / 2));
+    let out = "\x1b[?2026h\x1b[?25l\x1b[H" + "\n".repeat(topPad);
+    out += lines.map((ln) => ln + "\x1b[K").join("\n");
+    out += "\x1b[J\x1b[?2026l";
+    process.stdout.write(out);
+  }
+
   render() {
+    if (this.updatePanel) { this.renderUpdatePanel(); return; }
     this.W = process.stdout.columns || 80;
     this.H = process.stdout.rows || 24;
     const W = this.W, H = this.H;
@@ -5178,6 +5391,7 @@ class Screen {
     }
     if (key.sequence === "\x1b[<") { this._mouseBuf = ""; return; }
     if (key.ctrl && (key.name === "c" || key.name === "d")) { this.quit(); return; }
+    if (this.updatePanel) return;
     const pageStep = Math.max(3, (this.lastViewH || 10) - 2);
     if (key.name === "pageup") { this.scrollBy(pageStep); return; }
     if (key.name === "pagedown") { this.scrollBy(-pageStep); return; }
@@ -5777,19 +5991,51 @@ async function runTUI(state, updateAvailable) {
           return;
         }
         case "update": {
-          screen.busy = true; screen.render();
-          let msg = "";
-          try { msg = await selfUpdate(true); }
-          catch (e) { msg = "Échec : " + e.message; }
+          // Barre de progression animée (au moins 3 s), mise à jour puis relance automatique.
+          let stage = "Recherche de mise à jour…";
+          let exeSwap = null;
+          let resultInfo = null;
+          const work = Promise.resolve().then(() => selfUpdate(true, {
+            deferRestart: true,
+            onStage: (s) => { if (s) stage = String(s); },
+            onExeReady: (info) => { exeSwap = info; },
+            onResult: (r) => { resultInfo = r; },
+          })).catch((e) => {
+            const msg = e && e.message ? e.message : String(e);
+            resultInfo = { status: "error", error: msg, text: "Échec : " + msg };
+            return resultInfo.text;
+          });
+          const anim = await runUpdateAnimation(screen, work, {
+            minMs: 3000, finishMs: 320,
+            getStage: () => stage,
+            isFailure: () => Boolean(resultInfo && resultInfo.status === "error"),
+            errorStage: "Échec de la mise à jour…",
+          });
+          if (anim.cancelled || screen.stopped) { screen.updatePanel = null; return; }
+          screen.updatePanel = null;
           screen.busy = false;
-          const lines = String(msg).split("\n").filter((l) => l.trim());
+          if (anim.error && !resultInfo) {
+            const msg = anim.error.message || String(anim.error);
+            resultInfo = { status: "error", error: msg, text: "Échec : " + msg };
+          }
+          const lines = String(anim.result || "").split("\n").map((l) => l.trim()).filter(Boolean);
           if (!lines.length) lines.push("Vérification impossible (réseau ?). Réessaie /update.");
-          if (lines.some((l) => /Déjà à jour/i.test(l))) screen.updateAvailable = null;
-          if (lines.some((l) => /Mis à jour vers/i.test(l))) screen.updateAvailable = null;
+          const info = resultInfo || { status: "error" };
+          if (info.status === "updated" || info.status === "uptodate") {
+            screen.updateAvailable = null;
+            if (info.status === "updated") {
+              try { notifyTaskDone("Mis à jour vers " + (info.version || "la dernière version") + "."); } catch { /* ignore */ }
+            }
+            const relaunched = relaunchAuraCode(screen, { exeSwap });
+            if (relaunched && relaunched.error) {
+              screen.busy = false;
+              screen.sys("Relance impossible : " + relaunched.error + " Relance AuraCode à la main.");
+              screen.render();
+            }
+            return;
+          }
           lines.forEach((l) => screen.sys(l));
           screen.render();
-          const updated = lines.find((l) => /Mis à jour vers/i.test(l));
-          if (updated) notifyTaskDone(updated);
           return;
         }
         case "calc": {

@@ -115,13 +115,22 @@ async function checkUpdate() {
 }
 
 // Mise à jour : mode .exe via releases GitHub, mode script via fichiers du repo.
-async function selfUpdate(quiet = false) {
+// opts.onStage(étape) permet d'animer une barre de progression ; opts.deferRestart
+// laisse l'appelant relancer après l'animation (utilisé par /update).
+async function selfUpdate(quiet = false, opts = {}) {
   const lines = [];
   const say = (t) => { lines.push(t); if (!quiet) console.log(t); };
   const done = () => lines.join("\n");
+  const finish = (status, extra) => {
+    const text = done();
+    try { if (opts && typeof opts.onResult === "function") opts.onResult(Object.assign({ status, text }, extra || {})); } catch { /* ignore */ }
+    return text;
+  };
+  const stage = (label) => { try { if (opts && typeof opts.onStage === "function") opts.onStage(label); } catch { /* ignore */ } };
   const isExe = process.platform === "win32" && /auracode\.exe$/i.test(process.execPath);
   if (isExe) {
     say("Recherche de mise à jour...");
+    stage("Recherche de mise à jour…");
     let rel;
     try {
       const r = await fetch("https://api.github.com/Grungyyt/auracode/releases/latest", {
@@ -130,42 +139,62 @@ async function selfUpdate(quiet = false) {
       if (!r.ok) throw new Error("HTTP " + r.status);
       rel = await r.json();
     } catch (e) {
+      stage("Vérification impossible");
       say("Impossible de contacter GitHub (" + e.message + ").");
-      return done();
+      return finish("error", { error: "Impossible de contacter GitHub (" + e.message + ")." });
     }
     const latest = (rel.tag_name || "").replace(/^v/, "");
     if (!latest) {
+      stage("Mise à jour indisponible");
       say("Aucune release GitHub pour l'instant : réinstalle avec install.ps1 (mode script, toujours à jour).");
-      return done();
+      return finish("error", { error: "Aucune release GitHub." });
     }
     if (cmpVer(latest, PKG.version) <= 0) {
+      stage("Déjà à jour");
       say("Déjà à jour (" + PKG.version + ").");
-      return done();
+      return finish("uptodate", { version: PKG.version });
     }
     const asset = (rel.assets || []).find((a) => /auracode.*\.exe$/i.test(a.name));
-    if (!asset) { say("Aucun .exe dans la release " + rel.tag_name); return done(); }
+    if (!asset) { stage("Mise à jour indisponible"); say("Aucun .exe dans la release " + rel.tag_name); return finish("error", { error: "Aucun .exe dans la release." }); }
     const exePath = process.execPath;
     const tmp = exePath + ".new";
     say("Téléchargement " + latest + "...");
-    const dl = await fetch(asset.browser_download_url, { headers: { "User-Agent": "auracode" } });
-    fs.writeFileSync(tmp, Buffer.from(await dl.arrayBuffer()));
-    const ps = [
-      "$p='" + exePath + "'; $n='" + tmp + "'; $i=0;",
-      "while ((Test-Path $p) -and ($i -lt 120)) { try { Move-Item -Force $n $p; break } catch { Start-Sleep -Milliseconds 500 }; $i++ }",
-      "Start-Process $p;",
-    ].join(" ");
+    stage("Téléchargement de la version " + latest + "…");
+    try {
+      const dl = await fetch(asset.browser_download_url, { headers: { "User-Agent": "auracode" } });
+      if (!dl.ok) throw new Error("HTTP " + dl.status);
+      fs.writeFileSync(tmp, Buffer.from(await dl.arrayBuffer()));
+    } catch (e) {
+      stage("Échec de la mise à jour");
+      say("Échec : " + e.message);
+      return finish("error", { error: e.message });
+    }
+    stage("Installation de la mise à jour…");
+    if (opts && opts.deferRestart) {
+      try { if (typeof opts.onExeReady === "function") opts.onExeReady({ exePath, tmp, latest }); } catch { /* ignore */ }
+      stage("Mise à jour prête");
+      say("Mise à jour " + latest + " téléchargée. Redémarrage...");
+      return finish("updated", { version: latest, deferred: true });
+    }
+    const ps = buildExeRelaunchPs({ exePath, tmp, pid: process.pid });
     const { spawn } = require("child_process");
-    spawn("powershell", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps], {
-      detached: true, stdio: "ignore",
-    }).unref();
+    try {
+      const child = spawn("powershell", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps], { detached: true, stdio: "ignore" });
+      if (child && typeof child.unref === "function") child.unref();
+    } catch (e) {
+      stage("Échec de la mise à jour");
+      say("Échec : " + e.message);
+      return finish("error", { error: e.message });
+    }
     say("Mise à jour installée, redémarrage...");
     setTimeout(() => process.exit(0), 600);
-    return done();
+    return finish("updated", { version: latest, deferred: false });
   }
   // Mode script (install.ps1 / npm link) : re-télécharge les fichiers du repo.
   // Garde anti-downgrade : ne JAMAIS écraser par une version égale ou plus ancienne
   // (protège le dossier de dev si update est lancé depuis le repo).
   say("Mise à jour depuis GitHub...");
+  stage("Vérification de la version…");
   try {
     const base = "https://raw.githubusercontent.com/Grungyyt/auracode/main";
     const head = { "User-Agent": "auracode", "Cache-Control": "no-cache" };
@@ -174,22 +203,29 @@ async function selfUpdate(quiet = false) {
     if (!rpRes.ok) throw new Error("HTTP " + rpRes.status);
     const rp = await rpRes.json();
     if (!rp.version || cmpVer(rp.version, PKG.version) <= 0) {
+      stage("Déjà à jour");
       say("Déjà à jour (" + PKG.version + ").");
-      return done();
+      return finish("uptodate", { version: PKG.version });
     }
+    stage("Téléchargement de la version " + rp.version + "…");
     const jsRes = await fetch(sep(base + "/cli/bin/auracode.js"), { headers: head });
     if (!jsRes.ok) throw new Error("HTTP " + jsRes.status);
     const js = await jsRes.text();
     if (!js.includes("AuraCode")) throw new Error("Téléchargement invalide.");
+    stage("Installation des fichiers…");
     const dir = path.dirname(__filename);
     const rootDir = path.join(dir, "..");
     fs.writeFileSync(path.join(rootDir, "package.json"), JSON.stringify(rp, null, 2));
     fs.writeFileSync(__filename, js);
-    say("Mis à jour vers " + rp.version + ". Quitte (Ctrl+C) et relance auracode.");
+    stage("Mise à jour terminée");
+    const deferred = Boolean(opts && opts.deferRestart);
+    say("Mis à jour vers " + rp.version + (deferred ? ". Redémarrage..." : ". Quitte (Ctrl+C) et relance auracode."));
+    return finish("updated", { version: rp.version, deferred });
   } catch (e) {
+    stage("Échec de la mise à jour");
     say("Échec : " + e.message);
+    return finish("error", { error: e.message });
   }
-  return done();
 }
 
 // Historique local des conversations (AutoAI est sans état : la mémoire vit ici).

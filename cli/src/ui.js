@@ -357,7 +357,7 @@ const COMMANDS = [
   { name: "/sysinfo", desc: "Infos du PC" },
   { name: "/copy", desc: "Copier une réponse : /copy [n]" },
   { name: "/export", desc: "Sauver en markdown : /export [fichier]" },
-  { name: "/update", desc: "Mettre à jour AuraCode" },
+  { name: "/update", desc: "Mettre à jour et relancer" },
   { name: "/uninstall", desc: "Désinstaller le programme" },
   { name: "/calc", desc: "Calculatrice : /calc (2+3)*4" },
   { name: "/meteo", desc: "Météo : /meteo [ville]" },
@@ -668,6 +668,67 @@ async function handleSkillsCommand(screen, arg) {
   screen.sys("Usage : /skills [list | install <id|lien.md|fichier.md> | import <fichier.md> | create | on <id> | off [id] | remove <id> | catalog | web]");
 }
 
+// Progression (%) de la barre de /update : 0→95 % sur la durée minimale, puis 95→100 % quand le travail est fini.
+const updateProgressPct = (elapsedMs, minMs, finishStartMs = null, finishMs = 320) => {
+  const min = Math.max(1, Number(minMs) || 3000);
+  const t = Math.max(0, Number(elapsedMs) || 0);
+  const start = finishStartMs == null ? t : Math.max(0, Number(finishStartMs) || 0);
+  const k0 = Math.min(1, start / min);
+  const base = 95 * (1 - Math.pow(1 - k0, 3));
+  if (finishStartMs == null) return Math.round(base);
+  const k = Math.min(1, Math.max(0, (t - start) / Math.max(1, Number(finishMs) || 320)));
+  return Math.round(base + (100 - base) * k);
+};
+
+// Anime la barre de mise à jour sur l'écran TUI ; attend la fin du travail ET au moins minMs (3000 par défaut).
+// En cas d'erreur : étape « Échec de la mise à jour… », barre plafonnée à 95 %, pas de 100 % ni de « Redémarrage ».
+async function runUpdateAnimation(screen, work, opts = {}) {
+  const minMs = Math.max(0, opts.minMs != null ? Number(opts.minMs) : 3000);
+  const finishMs = Math.max(1, opts.finishMs != null ? Number(opts.finishMs) : 320);
+  const frameMs = Math.max(1, opts.frameMs != null ? Number(opts.frameMs) : 70);
+  const title = opts.title || "Mise à jour d'AuraCode";
+  const doneStage = opts.doneStage || "Redémarrage d'AuraCode…";
+  const errorStage = opts.errorStage || "Échec de la mise à jour…";
+  const t0 = Date.now();
+  let workDone = false, workErr = null, result;
+  Promise.resolve(work).then((r) => { result = r; workDone = true; }, (e) => { workErr = e; workDone = true; });
+  let finishStart = null, frame = 0, failedFinal = false;
+  const getStage = () => {
+    try { return typeof opts.getStage === "function" ? String(opts.getStage() || "") : (opts.stage || "Recherche de mise à jour…"); }
+    catch { return "Mise à jour…"; }
+  };
+  for (;;) {
+    if (screen && screen.stopped) return { result, error: workErr, cancelled: true, failed: false, elapsedMs: Date.now() - t0 };
+    const now = Date.now();
+    const elapsed = now - t0;
+    const failed = workDone && (workErr || (typeof opts.isFailure === "function" && !!opts.isFailure(result)));
+    if (finishStart === null && workDone && elapsed >= minMs) {
+      if (failed) {
+        // Dernière trame d'échec (sans 100 % ni étape de redémarrage) puis fin de l'animation.
+        const pctErr = updateProgressPct(elapsed, minMs, null, finishMs);
+        if (screen) screen.updatePanel = { title, pct: pctErr, elapsed, frame, stage: errorStage };
+        if (screen && typeof screen.render === "function") screen.render();
+        failedFinal = true;
+        break;
+      }
+      finishStart = now;
+    }
+    const pct = updateProgressPct(elapsed, minMs, finishStart, finishMs);
+    const stage = failed ? errorStage : (finishStart !== null ? doneStage : getStage());
+    if (screen) screen.updatePanel = { title, pct, elapsed, frame, stage };
+    if (screen && typeof screen.render === "function") screen.render();
+    if (finishStart !== null && now - finishStart >= finishMs) break;
+    frame++;
+    await sleep(Math.min(frameMs, Math.max(1, finishMs)));
+  }
+  const elapsed = Date.now() - t0;
+  if (screen && !failedFinal) {
+    screen.updatePanel = { title, pct: 100, elapsed, frame, stage: doneStage };
+    if (typeof screen.render === "function") screen.render();
+  }
+  return { result, error: workErr, cancelled: false, failed: failedFinal, elapsedMs: elapsed };
+}
+
 class Screen {
   constructor(state, updateAvailable) {
     this.state = state;
@@ -725,6 +786,7 @@ class Screen {
     this.typeTimer = null;
     this.boundKey = null;
     this.boundResize = null;
+    this.updatePanel = null;
   }
 
   start() {
@@ -1124,7 +1186,59 @@ class Screen {
     } catch { this.quotaText = ""; this.quotaPct = 0; }
   }
 
+  renderUpdatePanel() {
+    // Plein écran animé pour /update : titre, étapes, fusée et barre de progression pastel.
+    // S'adapte aux terminaux étroits et bas (troncature, lignes décoratives retirées, pas de défilement).
+    const W = this.W = process.stdout.columns || 80;
+    const H = this.H = process.stdout.rows || 24;
+    const u = this.updatePanel || {};
+    const pct = Math.max(0, Math.min(100, Math.round(Number(u.pct) || 0)));
+    const frame = Math.max(0, Math.floor(Number(u.frame) || 0));
+    const barW = Math.max(1, Math.min(52, W - 8));
+    const filled = Math.round((pct / 100) * barW);
+    let bar = "";
+    for (let i = 0; i < barW; i++) {
+      if (i < filled) bar += pastelColor((i / Math.max(1, barW - 1)) * 260 + frame * 7) + "█";
+      else bar += P.dim + "░";
+    }
+    bar += P.reset;
+    const spins = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    const spin = W >= 8 ? spins[frame % spins.length] + " " : "";
+    const rawTitle = String(u.title || "Mise à jour d'AuraCode");
+    const title = rawTitle.length > W ? rawTitle.slice(0, Math.max(1, W)) : rawTitle;
+    const rawStage = String(u.stage || "Recherche de mise à jour…");
+    const maxStage = Math.max(1, W - spin.length);
+    const stage = rawStage.length > maxStage ? rawStage.slice(0, Math.max(1, maxStage - 1)) + "…" : rawStage;
+    const secs = ((Number(u.elapsed) || 0) / 1000).toFixed(1).replace(".", ",");
+    const center = (plainLen, out) => " ".repeat(Math.max(0, Math.floor((W - plainLen) / 2))) + out;
+    const boxOuter = barW + 4;
+    const rocketCol = Math.floor((pct / 100) * Math.max(0, barW - 1));
+    const above = " ".repeat(rocketCol) + P.bold + pastelColor(frame * 24) + "✦" + P.reset;
+    const titleLine = center(title.length, gradText(title));
+    const stageLine = center(spin.length + stage.length, P.lavender + spin + stage + P.reset);
+    const topLine = center(boxOuter, P.dim + "╭" + "─".repeat(barW + 2) + "╮" + P.reset);
+    const midLine = center(boxOuter, P.dim + "│ " + P.reset + bar + P.dim + " │" + P.reset);
+    const botLine = center(boxOuter, P.dim + "╰" + "─".repeat(barW + 2) + "╯" + P.reset);
+    const pctLine = center(5, P.bold + P.lemon + String(pct).padStart(3, " ") + " %" + P.reset);
+    const aboveLine = center(barW, above);
+    const foot = "AuraCode • " + secs + " s";
+    const footLine = center(foot.length, P.dim + foot + P.reset);
+    let lines;
+    if (H >= 12) lines = ["", titleLine, "", stageLine, "", aboveLine, topLine, midLine, botLine, pctLine, "", footLine];
+    else if (H >= 9) lines = ["", titleLine, stageLine, aboveLine, topLine, midLine, botLine, pctLine, footLine];
+    else lines = [titleLine, stageLine, topLine, midLine, botLine, pctLine];
+    if (lines.length > H) {
+      lines = H >= 6 ? lines.slice(0, H) : [titleLine, stageLine, topLine, midLine, botLine, pctLine].slice(0, Math.max(1, H - 1));
+    }
+    const topPad = Math.max(0, Math.floor((H - lines.length) / 2));
+    let out = "\x1b[?2026h\x1b[?25l\x1b[H" + "\n".repeat(topPad);
+    out += lines.map((ln) => ln + "\x1b[K").join("\n");
+    out += "\x1b[J\x1b[?2026l";
+    process.stdout.write(out);
+  }
+
   render() {
+    if (this.updatePanel) { this.renderUpdatePanel(); return; }
     this.W = process.stdout.columns || 80;
     this.H = process.stdout.rows || 24;
     const W = this.W, H = this.H;
@@ -1738,6 +1852,7 @@ class Screen {
     }
     if (key.sequence === "\x1b[<") { this._mouseBuf = ""; return; }
     if (key.ctrl && (key.name === "c" || key.name === "d")) { this.quit(); return; }
+    if (this.updatePanel) return;
     const pageStep = Math.max(3, (this.lastViewH || 10) - 2);
     if (key.name === "pageup") { this.scrollBy(pageStep); return; }
     if (key.name === "pagedown") { this.scrollBy(-pageStep); return; }

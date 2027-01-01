@@ -468,19 +468,51 @@ async function runTUI(state, updateAvailable) {
           return;
         }
         case "update": {
-          screen.busy = true; screen.render();
-          let msg = "";
-          try { msg = await selfUpdate(true); }
-          catch (e) { msg = "Échec : " + e.message; }
+          // Barre de progression animée (au moins 3 s), mise à jour puis relance automatique.
+          let stage = "Recherche de mise à jour…";
+          let exeSwap = null;
+          let resultInfo = null;
+          const work = Promise.resolve().then(() => selfUpdate(true, {
+            deferRestart: true,
+            onStage: (s) => { if (s) stage = String(s); },
+            onExeReady: (info) => { exeSwap = info; },
+            onResult: (r) => { resultInfo = r; },
+          })).catch((e) => {
+            const msg = e && e.message ? e.message : String(e);
+            resultInfo = { status: "error", error: msg, text: "Échec : " + msg };
+            return resultInfo.text;
+          });
+          const anim = await runUpdateAnimation(screen, work, {
+            minMs: 3000, finishMs: 320,
+            getStage: () => stage,
+            isFailure: () => Boolean(resultInfo && resultInfo.status === "error"),
+            errorStage: "Échec de la mise à jour…",
+          });
+          if (anim.cancelled || screen.stopped) { screen.updatePanel = null; return; }
+          screen.updatePanel = null;
           screen.busy = false;
-          const lines = String(msg).split("\n").filter((l) => l.trim());
+          if (anim.error && !resultInfo) {
+            const msg = anim.error.message || String(anim.error);
+            resultInfo = { status: "error", error: msg, text: "Échec : " + msg };
+          }
+          const lines = String(anim.result || "").split("\n").map((l) => l.trim()).filter(Boolean);
           if (!lines.length) lines.push("Vérification impossible (réseau ?). Réessaie /update.");
-          if (lines.some((l) => /Déjà à jour/i.test(l))) screen.updateAvailable = null;
-          if (lines.some((l) => /Mis à jour vers/i.test(l))) screen.updateAvailable = null;
+          const info = resultInfo || { status: "error" };
+          if (info.status === "updated" || info.status === "uptodate") {
+            screen.updateAvailable = null;
+            if (info.status === "updated") {
+              try { notifyTaskDone("Mis à jour vers " + (info.version || "la dernière version") + "."); } catch { /* ignore */ }
+            }
+            const relaunched = relaunchAuraCode(screen, { exeSwap });
+            if (relaunched && relaunched.error) {
+              screen.busy = false;
+              screen.sys("Relance impossible : " + relaunched.error + " Relance AuraCode à la main.");
+              screen.render();
+            }
+            return;
+          }
           lines.forEach((l) => screen.sys(l));
           screen.render();
-          const updated = lines.find((l) => /Mis à jour vers/i.test(l));
-          if (updated) notifyTaskDone(updated);
           return;
         }
         case "calc": {

@@ -595,6 +595,69 @@ function detectInstall() {
   return info;
 }
 
+// Script PowerShell caché unique : attend la fin du processus AuraCode, échange l'exe si fourni, puis relance.
+function buildExeRelaunchPs(o) {
+  o = o || {};
+  const q = (s) => "'" + String(s == null ? "" : s).replace(/'/g, "''") + "'";
+  const pid = Math.max(0, Math.floor(Number(o.pid) || 0));
+  const exe = q(o.exePath || "");
+  const tmp = o.tmp ? String(o.tmp) : "";
+  const parts = [];
+  if (pid > 0) parts.push(`Wait-Process -Id ${pid} -ErrorAction SilentlyContinue;`);
+  if (tmp) {
+    parts.push(`$p=${exe}; $n=${q(tmp)}; $i=0; while ((Test-Path $p) -and ($i -lt 120)) { try { Move-Item -Force $n $p; break } catch { Start-Sleep -Milliseconds 500 }; $i++ };`);
+  }
+  parts.push(`Start-Process ${tmp ? "$p" : exe}`);
+  return parts.join(" ");
+}
+
+// Plan de relance après /update : exe Windows, ou script Node avec les mêmes arguments.
+function updateRelaunchPlan(o) {
+  o = o || {};
+  const platform = o.platform || process.platform;
+  const execPath = String(o.execPath || process.execPath || "");
+  const argv = Array.isArray(o.argv) ? o.argv : process.argv;
+  if (platform === "win32" && /auracode\.exe$/i.test(execPath)) {
+    return { kind: "exe", execPath, args: argv.slice(1), script: "" };
+  }
+  const script = argv[1] || "";
+  return { kind: "node", execPath, script, args: script ? [script, ...argv.slice(2)] : argv.slice(1) };
+}
+
+// Relance AuraCode après /update : échange l'exe Windows (si fourni) ou relance le script Node, puis quitte l'ancien processus.
+function relaunchAuraCode(screen, o) {
+  o = o || {};
+  const plan = updateRelaunchPlan(o.plan || {});
+  const { spawn } = require("child_process");
+  let child = null;
+  if (plan.kind === "exe") {
+    const ps = buildExeRelaunchPs({
+      exePath: plan.execPath,
+      tmp: o.exeSwap && o.exeSwap.tmp ? o.exeSwap.tmp : "",
+      pid: Number(o.pid) || process.pid,
+    });
+    try {
+      child = spawn("powershell", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps], { detached: true, stdio: "ignore", windowsHide: true });
+    } catch (e) {
+      return { plan, error: "PowerShell indisponible : " + (e && e.message ? e.message : e) };
+    }
+    if (child && typeof child.unref === "function") child.unref();
+  } else {
+    try {
+      child = spawn(plan.execPath, plan.args, { cwd: o.cwd || process.cwd(), env: o.env || process.env, stdio: "inherit" });
+    } catch (e) {
+      return { plan, error: "Lancement impossible : " + (e && e.message ? e.message : e) };
+    }
+    if (!child || !child.pid) return { plan, error: "Lancement impossible." };
+    if (typeof child.on === "function") child.on("error", () => {});
+    if (typeof child.unref === "function") child.unref();
+  }
+  try { if (screen && typeof screen.quit === "function") screen.quit(); } catch { /* ignore */ }
+  const ms = plan.kind === "exe" ? 300 : 250;
+  setTimeout(() => process.exit(0), ms);
+  return { plan, pid: child && child.pid };
+}
+
 // Plan de suppression. removePaths = fichiers/dossiers à supprimer (avec réessais),
 // rmdirParents = dossiers à supprimer seulement si vides, pathStrip = retirés du PATH.
 // En mode repo, on ne touche JAMAIS au code (removePaths vide).

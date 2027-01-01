@@ -26,6 +26,8 @@ AuraCode vérifie les nouvelles versions au démarrage. Pour mettre à jour :
 auracode update
 ```
 
+Dans l'interface, `/update` affiche une barre de progression animée pendant au moins 3 secondes, met à jour AuraCode puis le relance automatiquement.
+
 ## Utilisation
 
 ```powershell
