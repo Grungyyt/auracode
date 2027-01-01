@@ -658,6 +658,327 @@ function relaunchAuraCode(screen, o) {
   return { plan, pid: child && child.pid };
 }
 
+// ---------- Cowork : chat partagé entre deux PC via relais, lien valable 15 minutes max ----------
+const COWORK_TTL_MS = 15 * 60 * 1000;
+const COWORK_LINK_BASE = "https://ai.vth-mc.fr/auracode/link";
+const COWORK_RELAY_DEFAULT = "https://ntfy.sh";
+
+function coworkRelayBase(override) {
+  return String(override || process.env.AURACODE_COWORK_RELAY || COWORK_RELAY_DEFAULT).replace(/\/+$/, "");
+}
+
+// L'identifiant contient l'heure d'expiration (9 caractères base36) + 16 caractères aléatoires.
+// Il sert de secret : impossible de deviner le salon, et le lien expire sans serveur central.
+function coworkMakeId(nowMs = Date.now(), ttlMs = COWORK_TTL_MS, randBytes = null) {
+  const now = Number(nowMs) || Date.now();
+  const ttl = Math.max(1, Math.min(COWORK_TTL_MS, Number(ttlMs) || COWORK_TTL_MS));
+  const exp = Math.floor(now + ttl);
+  const prefix = Math.floor(exp).toString(36).padStart(9, "0").slice(-9);
+  const bytes = randBytes || crypto.randomBytes(16);
+  const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+  let rand = "";
+  for (let i = 0; i < 16; i++) rand += alphabet[bytes[i % bytes.length] % 36];
+  return prefix + rand;
+}
+
+function coworkParseId(id, nowMs = Date.now()) {
+  const s = String(id || "").trim().toLowerCase();
+  const m = /^([0-9a-z]{9})([0-9a-z]{16})$/.exec(s);
+  if (!m) return { valid: false, expired: true, id: s, expiresAt: 0, remainingMs: 0 };
+  const expiresAt = parseInt(m[1], 36);
+  if (!Number.isFinite(expiresAt) || expiresAt <= 0) return { valid: false, expired: true, id: s, expiresAt: 0, remainingMs: 0 };
+  const now = Number(nowMs) || Date.now();
+  return { valid: true, id: s, expiresAt, expired: expiresAt <= now, remainingMs: Math.max(0, expiresAt - now) };
+}
+
+function coworkLink(id) {
+  return COWORK_LINK_BASE + "?id=" + encodeURIComponent(String(id || ""));
+}
+
+function coworkTopic(id) {
+  return "auracode-cowork-" + String(id || "").trim().toLowerCase();
+}
+
+// Identifiant public déterministe de l'hôte : seuls ses messages « assistant », « history » et « bye final » sont acceptés.
+function coworkHostId(id) {
+  const s = "auracode-cowork-host:" + String(id || "").trim().toLowerCase();
+  let h = 2166136261 >>> 0;
+  for (const ch of s) {
+    h ^= ch.codePointAt(0) || 0;
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return "h" + h.toString(36).padStart(7, "0");
+}
+
+// Ajuste un message chat pour que son JSON sérialisé tienne sous la limite du relais (4 Ko).
+function coworkFitChatPayload(payload, maxBytes = 3800) {
+  if (!payload || typeof payload !== "object") return null;
+  const max = Math.max(200, Number(maxBytes) || 3800);
+  const o = Object.assign({}, payload);
+  if (!o.text) return null;
+  const size = (text) => Buffer.byteLength(JSON.stringify(Object.assign({}, o, { text })), "utf8");
+  if (size(o.text) <= max) return o;
+  const chars = Array.from(String(o.text));
+  let lo = 0, hi = chars.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const t = chars.slice(0, mid).join("");
+    if (t && size(t) <= max) lo = mid; else hi = mid - 1;
+  }
+  const trimmed = chars.slice(0, lo).join("").trimEnd();
+  if (!trimmed || size(trimmed) > max) return null;
+  o.text = trimmed;
+  return o;
+}
+
+const coworkCleanName = (v) => String(v == null ? "" : v).replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 24) || "Invité";
+const coworkCleanText = (v, max = 2000) => String(v == null ? "" : v).replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim().slice(0, Math.max(1, Number(max) || 2000));
+// Coupe un texte sans dépasser un nombre d'octets UTF-8 (limite du relais : ~4 Ko par message).
+function coworkClipBytes(v, maxBytes) {
+  const s = String(v == null ? "" : v);
+  const max = Math.max(1, Number(maxBytes) || 2400);
+  if (Buffer.byteLength(s, "utf8") <= max) return s;
+  let out = "", bytes = 0;
+  for (const ch of s) {
+    const b = Buffer.byteLength(ch, "utf8");
+    if (bytes + b > max) break;
+    out += ch; bytes += b;
+  }
+  return out.trimEnd();
+}
+const coworkCleanFrom = (v) => String(v == null ? "" : v).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
+
+function coworkFormatLeft(expiresAt, nowMs = Date.now()) {
+  const left = Math.max(0, Math.floor((Number(expiresAt) - (Number(nowMs) || Date.now())) / 1000));
+  const mm = String(Math.floor(left / 60)).padStart(2, "0");
+  const ss = String(left % 60).padStart(2, "0");
+  return mm + ":" + ss;
+}
+
+// Valide et nettoie un message Cowork (reçu du relais ou avant envoi).
+function coworkParseMessage(raw, nowMs = Date.now()) {
+  let o = raw;
+  if (typeof raw === "string") { try { o = JSON.parse(raw); } catch { return null; } }
+  if (!o || typeof o !== "object" || Array.isArray(o) || o.v !== 1) return null;
+  const kind = ["chat", "join", "history", "bye"].includes(o.kind) ? o.kind : "";
+  if (!kind) return null;
+  const exp = Number(o.exp);
+  const now = Number(nowMs) || Date.now();
+  if (!Number.isFinite(exp) || exp <= now) return null;
+  const from = coworkCleanFrom(o.from);
+  if (!from) return null;
+  const out = {
+    v: 1, kind,
+    id: String(o.id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40),
+    from, name: coworkCleanName(o.name), ts: Number(o.ts) || 0, exp,
+  };
+  if (kind === "chat") {
+    const role = o.role === "assistant" ? "assistant" : o.role === "user" ? "user" : "";
+    if (!role) return null;
+    const text = coworkCleanText(o.text, 2000);
+    if (!text) return null;
+    out.role = role; out.text = text;
+    out.name = role === "assistant" ? "Aura" : coworkCleanName(o.name);
+  } else if (kind === "history") {
+    const to = coworkCleanFrom(o.to);
+    if (!to) return null;
+    out.to = to;
+    out.items = (Array.isArray(o.items) ? o.items : []).slice(0, 60).map((it) => {
+      const role = it && it.role === "assistant" ? "assistant" : "user";
+      return { role, text: coworkCleanText(it && it.text, 1200), name: role === "assistant" ? "Aura" : coworkCleanName(it && it.name), ts: Number(it && it.ts) || 0 };
+    }).filter((it) => it.text);
+    if (!out.items.length) return null;
+  } else if (kind === "bye") {
+    out.final = !!o.final;
+  }
+  return out;
+}
+
+// Découpe l'historique en messages assez petits pour le relais (limite ~4 Ko par message).
+function coworkHistoryChunks(items, maxBytes = 2400) {
+  const clean = (Array.isArray(items) ? items : []).slice(-40).map((it) => {
+    const role = it && it.role === "assistant" ? "assistant" : "user";
+    return { role, text: coworkClipBytes(coworkCleanText(it && it.text, 1000), 900), name: role === "assistant" ? "Aura" : coworkCleanName(it && it.name), ts: Number(it && it.ts) || 0 };
+  }).filter((it) => it.text);
+  const limit = Math.max(200, Number(maxBytes) || 2400);
+  const chunks = [];
+  let cur = [];
+  for (const it of clean) {
+    const next = cur.concat([it]);
+    if (cur.length && Buffer.byteLength(JSON.stringify(next), "utf8") > limit) { chunks.push(cur); cur = [it]; }
+    else cur = next;
+  }
+  if (cur.length) chunks.push(cur);
+  return chunks;
+}
+
+// Client relais Cowork (SSE + POST, sans dépendance). Le relais par défaut est ntfy.sh ;
+// AURACODE_COWORK_RELAY permet d'en utiliser un autre (ou un serveur local pour les tests).
+function startCoworkRelay(o = {}) {
+  const parsed = coworkParseId(o.id, o.nowMs);
+  if (!parsed.valid) return { error: "Lien Cowork invalide.", id: "", expiresAt: 0, selfId: "", send: () => Promise.resolve(false), stop() {} };
+  if (parsed.expired) return { error: "Ce lien Cowork a expiré (15 minutes maximum).", id: parsed.id, expiresAt: parsed.expiresAt, selfId: "", send: () => Promise.resolve(false), stop() {} };
+  const id = parsed.id;
+  const expiresAt = parsed.expiresAt;
+  const selfId = coworkCleanFrom(o.selfId) || ("p" + crypto.randomBytes(6).toString("hex"));
+  const name = coworkCleanName(o.name);
+  const fetchFn = o.fetchImpl || fetch;
+  const topicUrl = coworkRelayBase(o.relayBase) + "/" + coworkTopic(id);
+  const abort = new AbortController();
+  const seen = new Set();
+  let stopped = false, status = "connecting", reconnectTimer = null, wakeReconnect = null, expireTimer = null;
+  const setStatus = (s) => {
+    if (status === s) return;
+    status = s;
+    try { if (typeof o.onStatus === "function") o.onStatus(s); } catch { /* ignore */ }
+  };
+  const stop = (reason = "stopped") => {
+    if (stopped) { if (reason !== "stopped") setStatus(reason); return; }
+    stopped = true;
+    try { abort.abort(); } catch { /* ignore */ }
+    if (expireTimer) { clearTimeout(expireTimer); expireTimer = null; }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (wakeReconnect) { const r = wakeReconnect; wakeReconnect = null; try { r(); } catch { /* ignore */ } }
+    setStatus(reason);
+  };
+  const msLeft = Math.max(0, expiresAt - Date.now());
+  expireTimer = setTimeout(() => {
+    if (stopped) return;
+    stop("expired");
+    try { if (typeof o.onExpire === "function") o.onExpire(); } catch { /* ignore */ }
+  }, Math.min(msLeft, 2147483647));
+  if (expireTimer.unref) expireTimer.unref();
+
+  const send = async (obj) => {
+    if (stopped || Date.now() >= expiresAt) return false;
+    let payload = Object.assign({ v: 1, id: "m" + crypto.randomBytes(5).toString("hex"), from: selfId, name, ts: Date.now(), exp: expiresAt }, obj || {});
+    if (payload.kind === "chat") {
+      payload.text = coworkCleanText(payload.text, 2000);
+      if (!payload.text) return false;
+      payload.name = coworkCleanName(payload.name || name);
+      payload = coworkFitChatPayload(payload, 3800);
+      if (!payload) return false;
+    } else if (Buffer.byteLength(JSON.stringify(payload), "utf8") > 3900) {
+      return false;
+    }
+    let res;
+    try {
+      res = await fetchFn(topicUrl, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache": "no", "User-Agent": "auracode-cowork" },
+        body: JSON.stringify(payload),
+        signal: abort.signal,
+      });
+    } catch { return false; }
+    return !!(res && res.ok);
+  };
+
+  const handleEnvelope = (env) => {
+    if (!env || env.event !== "message" || typeof env.message !== "string") return;
+    const msg = coworkParseMessage(env.message, Date.now());
+    if (!msg || msg.exp !== expiresAt) return;
+    if (msg.kind !== "history" && msg.from === selfId) return;
+    if (msg.id) { if (seen.has(msg.id)) return; seen.add(msg.id); }
+    try { if (typeof o.onMessage === "function") o.onMessage(msg); } catch { /* ignore */ }
+  };
+
+  const readLoop = async () => {
+    while (!stopped && Date.now() < expiresAt) {
+      try {
+        const res = await fetchFn(topicUrl + "/sse", {
+          headers: { "Accept": "text/event-stream", "Cache-Control": "no-cache", "User-Agent": "auracode-cowork" },
+          signal: abort.signal,
+        });
+        if (!res || !res.ok || !res.body) throw new Error("HTTP " + ((res && res.status) || "?"));
+        setStatus("connected");
+        const body = res.body;
+        let buf = "";
+        const feed = (chunk) => {
+          buf += String(chunk).replace(/\r\n/g, "\n");
+          let sep;
+          while ((sep = buf.indexOf("\n\n")) >= 0) {
+            const block = buf.slice(0, sep);
+            buf = buf.slice(sep + 2);
+            const dataLines = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart());
+            if (!dataLines.length) continue;
+            let env;
+            try { env = JSON.parse(dataLines.join("\n")); } catch { continue; }
+            handleEnvelope(env);
+          }
+        };
+        if (typeof body.getReader === "function") {
+          const reader = body.getReader();
+          const dec = new TextDecoder();
+          for (;;) {
+            const r = await reader.read();
+            if (r.done || stopped) break;
+            feed(dec.decode(r.value, { stream: true }));
+          }
+        } else if (typeof body[Symbol.asyncIterator] === "function") {
+          const dec = new TextDecoder();
+          for await (const chunk of body) {
+            if (stopped) break;
+            feed(typeof chunk === "string" ? chunk : dec.decode(chunk, { stream: true }));
+          }
+        } else if (typeof body === "string") {
+          feed(body);
+        } else throw new Error("Flux SSE indisponible");
+      } catch { /* reconnexion */ }
+      if (stopped || Date.now() >= expiresAt) break;
+      setStatus("reconnecting");
+      const retryMs = Math.max(100, Number(o.retryMs) || 2000);
+      await new Promise((resolve) => {
+        wakeReconnect = resolve;
+        reconnectTimer = setTimeout(() => { reconnectTimer = null; wakeReconnect = null; resolve(); }, retryMs);
+      });
+    }
+    if (stopped && status !== "stopped" && status !== "expired") setStatus("stopped");
+  };
+  readLoop().catch(() => {});
+  return { id, expiresAt, selfId, name, topicUrl, send, stop, status: () => status, parse: parsed };
+}
+
+// Ouvre un nouvel onglet PowerShell (Windows Terminal si présent) avec AuraCode en mode Cowork.
+function buildCoworkTabSpec(o) {
+  o = o || {};
+  const platform = o.platform || process.platform;
+  const id = String(o.id || "").trim();
+  const execPath = String(o.execPath || process.execPath || "");
+  const argv = Array.isArray(o.argv) ? o.argv : process.argv;
+  let args;
+  if (platform === "win32" && /auracode\.exe$/i.test(execPath)) args = ["--cowork", id];
+  else {
+    const script = String(o.script || argv[1] || "");
+    args = script ? [script, "--cowork", id] : ["--cowork", id];
+  }
+  const launch = { target: execPath, args };
+  if (platform !== "win32") return { platform, launch, psCommand: "", powershellArgs: [], wtArgs: [] };
+  const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+  const psCommand = "& " + q(launch.target) + args.map((a) => " " + q(a)).join("");
+  const powershellArgs = ["-NoProfile", "-NoExit", "-Command", psCommand];
+  const wtArgs = ["-w", "0", "new-tab", "--title", "AuraCode Cowork", "powershell.exe", ...powershellArgs];
+  return { platform, launch, psCommand, powershellArgs, wtArgs };
+}
+
+function openCoworkTab(o) {
+  o = o || {};
+  const spec = buildCoworkTabSpec(o);
+  if (spec.platform !== "win32") return { opened: false, reason: "onglet PowerShell disponible sur Windows uniquement", spec };
+  const { spawn, spawnSync } = require("child_process");
+  let hasWt = false;
+  try { hasWt = spawnSync("where", ["wt.exe"], { stdio: "ignore", timeout: 1500 }).status === 0; } catch { hasWt = false; }
+  try {
+    const child = hasWt
+      ? spawn("wt.exe", spec.wtArgs, { detached: true, stdio: "ignore", cwd: o.cwd || process.cwd() })
+      : spawn("powershell.exe", spec.powershellArgs, { detached: true, stdio: "ignore", windowsHide: false, cwd: o.cwd || process.cwd() });
+    if (child && typeof child.on === "function") child.on("error", () => {});
+    if (child && typeof child.unref === "function") child.unref();
+    return { opened: true, via: hasWt ? "wt" : "powershell", spec };
+  } catch (e) {
+    return { opened: false, reason: e && e.message ? e.message : String(e), spec };
+  }
+}
+
 // Plan de suppression. removePaths = fichiers/dossiers à supprimer (avec réessais),
 // rmdirParents = dossiers à supprimer seulement si vides, pathStrip = retirés du PATH.
 // En mode repo, on ne touche JAMAIS au code (removePaths vide).

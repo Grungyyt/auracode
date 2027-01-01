@@ -407,6 +407,7 @@ const COMMANDS = [
   { name: "/commit", desc: "Propose un message de commit" },
   { name: "/history", desc: "Historique des prompts" },
   { name: "/share", desc: "Partage la conversation (lien)" },
+  { name: "/cowork", desc: "Chat partagé (lien 15 min max)", values: ["join", "status", "stop"] },
   { name: "/uptime", desc: "Durée session + versions" },
   { name: "/prompt", desc: "Voir le protocole envoyé" },
   { name: "/fix", desc: "Répare : session, update" },
@@ -1365,8 +1366,9 @@ class Screen {
       const padEnd = (s) => s + " ".repeat(Math.max(0, bw - s.length));
       const top = "╭" + "─".repeat(bw + 2) + "╮";
       const bot = "╰" + "─".repeat(bw + 2) + "╯";
-      const headPlain = `${mine ? "Toi" : "Aura"} • ${m.time || ""}`;
-      const headOut = nameColor + P.bold + (mine ? "Toi" : "Aura") + P.reset + P.dim + ` • ${m.time || ""}` + P.reset;
+      const senderName = mine ? (m.remote ? (m.author || "Invité") : "Toi") : "Aura";
+      const headPlain = `${senderName} • ${m.time || ""}`;
+      const headOut = nameColor + P.bold + senderName + P.reset + P.dim + ` • ${m.time || ""}` + P.reset;
       const rowsV = [headPlain, top];
       const rowsT = [[], []];
       const fmt = (wl) => (m.role === "assistant" ? mdInline(wl) : wl);

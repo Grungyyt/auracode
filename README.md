@@ -52,6 +52,10 @@ Du 31 décembre 2026 au 7 janvier 2027, AuraCode affiche des feux d'artifice au 
 
 Les conversations sont enregistrées sur ton PC dans `~/.auracode/conversations.json`. Quand tu relances `auracode` dans le même dossier, Aura reprend la dernière conversation avec ses messages. `/sessions` (ou `/conv`, ou Ctrl+O) ouvre la liste des conversations : choisis avec ↑↓, tape un mot pour filtrer, puis Entrée ouvre la conversation ou en crée une nouvelle. `/sessions panel` affiche le panneau latéral (Alt+n pour changer). `/resume [n]` reprend directement la n-ième conversation. `/new` démarre une conversation vide et `/clear` efface l'écran et la mémoire locale de la conversation affichée. Les 40 dernières conversations sont conservées.
 
+## Cowork (`/cowork`)
+
+`/cowork` crée un chat partagé entre deux PC et un lien **https://ai.vth-mc.fr/auracode/link?id=…** valable **15 minutes maximum** (fermeture automatique à l'expiration). AuraCode ouvre aussi un nouvel onglet PowerShell avec AuraCode en mode Cowork. L'autre PC rejoint le salon avec le lien dans son navigateur, ou avec `/cowork join <id>` / `auracode --cowork <id>`. Aura répond depuis le PC hôte et tout le monde voit les mêmes messages. Commandes : `/cowork status` et `/cowork stop`.
+
 ## Plugins (`/skills`)
 
 AuraCode a des plugins (compétences) qui donnent à Aura une méthode de travail pour un domaine : développement web, chasse de bugs, rédaction, données, terminal, Git, référencement, design, apprentissage, UI/UX Pro Max, etc. Le catalogue est sur **https://ai.vth-mc.fr/auracode/skills**.
