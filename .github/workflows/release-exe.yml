@@ -19,7 +19,14 @@ jobs:
         with:
           node-version: 20
       - name: Tests unitaires (harnais AuraCode)
-        run: node cli/test-aura.js
+        shell: pwsh
+        run: |
+          $out = & node cli/test-aura.js 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) {
+            ($out -split "`r?`n" | Where-Object { $_ -match "✗|attendu|obtenu|Erreur|Error|ECHEC|échec" } | Select-Object -First 12) | ForEach-Object { Write-Host "::error title=Tests::$_" }
+            exit 1
+          }
       - name: Resout le tag a publier
         id: ver
         shell: pwsh

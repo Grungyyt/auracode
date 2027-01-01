@@ -1067,7 +1067,8 @@ group("version, bundle et CI", () => {
   test("le bundle est identique à la sortie de scripts/bundle.js", (t) => {
     const { build } = require(path.join(REPO, "scripts", "bundle.js"));
     const expected = build();
-    const bundle = fs.readFileSync(path.join(ROOT, "bin", "auracode.js"), "utf8");
+    // Normalise un éventuel checkout Windows en CRLF avant de comparer au bundle canonique (LF).
+    const bundle = fs.readFileSync(path.join(ROOT, "bin", "auracode.js"), "utf8").replace(/\r\n/g, "\n");
     t.eq(bundle.length, expected.length, "taille identique à scripts/bundle.js");
     if (bundle !== expected) {
       let i = 0;

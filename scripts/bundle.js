@@ -26,7 +26,8 @@ function build() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
   let out = BANNER;
   for (const p of PARTS) {
-    let src = fs.readFileSync(path.join(ROOT, "src", p), "utf8").replace(/\s+$/, "");
+    // Sortie canonique en LF, quel que soit le système (checkout Windows CRLF).
+    let src = fs.readFileSync(path.join(ROOT, "src", p), "utf8").replace(/\r\n/g, "\n").replace(/\s+$/, "");
     if (p === "shared.js") {
       src = src.replace(/const PKG = \{ version: "[^"]*" \};/, `const PKG = { version: "${pkg.version}" };`);
     }
