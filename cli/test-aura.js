@@ -60,7 +60,7 @@ const EXPORTS = [
   "skillParse", "listSkills", "backupList", "snapshotFile", "sessionSpend",
   "SKILLS_SITE", "SKILLS_CATALOG_FALLBACK", "cleanSkillId", "skillsCatalogParse", "skillsCatalogFetch",
   "skillsDownload", "skillWrite", "skillRemove", "skillsActiveIds", "skillsSetActive", "skillsEnabled",
-  "skillsFind", "skillsIsActive", "skillsActivate", "activeSkillsPrompt", "skillsInstall", "openUrl",
+  "skillsFind", "skillsIsActive", "skillsActivate", "activeSkillsPrompt", "skillsInstall", "skillsImportFile", "openUrl",
   "parseSkillArgs", "handleSkillsCommand",
   "denyHit", "DENY_MSG", "formatAdminStats", "sandboxSpawnArgs", "unavailableText", "auraFile",
   "checkUpdate", "selfUpdate", "localChatLoad", "localChatSave", "localChatClear", "TOOLS",
@@ -91,7 +91,7 @@ const {
   skillParse, listSkills, backupList, snapshotFile, sessionSpend,
   SKILLS_SITE, SKILLS_CATALOG_FALLBACK, cleanSkillId, skillsCatalogParse, skillsCatalogFetch,
   skillsDownload, skillWrite, skillRemove, skillsActiveIds, skillsSetActive, skillsEnabled,
-  skillsFind, skillsIsActive, skillsActivate, activeSkillsPrompt, skillsInstall, openUrl,
+  skillsFind, skillsIsActive, skillsActivate, activeSkillsPrompt, skillsInstall, skillsImportFile, openUrl,
   parseSkillArgs, handleSkillsCommand,
   denyHit, DENY_MSG, formatAdminStats, sandboxSpawnArgs, unavailableText, auraFile,
   checkUpdate, selfUpdate, localChatLoad, localChatSave, localChatClear, TOOLS,
@@ -1946,6 +1946,20 @@ group("plugins (/skills)", () => {
     t.eq(skillsCatalogParse({ plugins: [{ id: "ok", file: "ftp://x/ok.md" }] }, "https://x/").length, 0, "protocole refusé");
   });
 
+  test("skillParse lit l'en-tête YAML des SKILL.md et le catalogue accepte un lien externe", (t) => {
+    const s = skillParse('---\nname: ui-ux-pro-max\ndescription: "Design UI/UX pour le web"\n---\n\n# UI/UX Pro Max - Design Intelligence\n\nCorps.');
+    t.eq(s.name, "UI/UX Pro Max - Design Intelligence");
+    t.eq(s.desc, "Design UI/UX pour le web");
+    const s2 = skillParse("---\nname: 'mon-skill'\ndescription: 'Description simple'\n---\nCorps sans titre");
+    t.eq(s2.name, "mon-skill", "nom YAML sans titre Markdown");
+    t.eq(s2.desc, "Description simple", "description YAML sans guillemets");
+    t.eq(skillParse("# Court\n> " + "x".repeat(250)).desc.length, 200, "description bornée à 200 caractères");
+    const raw = "https://raw.githubusercontent.com/nextlevelbuilder/ui-ux-pro-max-skill/refs/heads/main/.claude/skills/ui-ux-pro-max/SKILL.md";
+    const cat = skillsCatalogParse({ plugins: [{ id: "ui-ux-pro-max", name: "UI/UX Pro Max", url: raw }] }, "https://ai.vth-mc.fr/auracode/skills/catalog.json");
+    t.eq(cat.length, 1, "lien HTTPS externe accepté");
+    t.eq(cat[0].url, raw, "URL externe conservée telle quelle");
+  });
+
   test("skillsCatalogFetch lit le site puis se rabat sur GitHub", async (t) => {
     const catalog = { plugins: [{ id: "web-dev", name: "Développeur web", file: "web-dev.md" }] };
     const mock = t.mockFetch((url) => {
@@ -1983,6 +1997,7 @@ group("plugins (/skills)", () => {
       t.throws(() => skillWrite("../evil", "x", dir), /invalide/, "identifiant refusé");
       t.throws(() => skillWrite("vide", "   ", dir), /vide/);
       t.throws(() => skillWrite("html", "<!DOCTYPE html><html></html>", dir), /page web/, "page HTML refusée");
+      t.throws(() => skillWrite("html2", "<!-- x -->\n<!DOCTYPE html><html></html>", dir), /page web/, "page HTML précédée d'un commentaire refusée");
       t.throws(() => skillWrite("gros", "x".repeat(60001), dir), /trop gros/);
       skillWrite("web-seo", "# SEO\n> Référencement\nCorps.", dir);
       t.eq(listSkills(dir).length, 2);
@@ -2008,9 +2023,19 @@ group("plugins (/skills)", () => {
       skillsSetActive(["alpha", "absent"]);
       const p = activeSkillsPrompt(dir);
       t.includes(p, "[Plugin AuraCode actif (alpha) — Alpha :");
-      t.ok(p.length <= 6000, "borne totale de 6000 caractères");
-      t.includes(p, "A".repeat(1500), "corps du plugin présent");
-      t.ok(!p.includes("A".repeat(2100)), "corps tronqué à 2000 caractères");
+      t.ok(p.length <= 24000, "borne totale de 24000 caractères");
+      t.includes(p, "A".repeat(4800), "corps du plugin présent en entier (5000 caractères)");
+      t.ok(!p.includes("scripts/ et references/"), "pas de note scripts/references sans mention");
+      skillWrite("beta", "# Beta\n> Script\nLance scripts/search.py puis lis references/a.md", dir);
+      skillsSetActive(["beta"]);
+      const pb = activeSkillsPrompt(dir);
+      t.includes(pb, "scripts/ et references/ ne sont pas installés", "note pour les fichiers compagnons absents");
+      skillWrite("grand", "# Grand\n> Gros\n" + "B".repeat(25000), dir);
+      skillsSetActive(["grand"]);
+      const pg = activeSkillsPrompt(dir);
+      t.ok(pg.length <= 24100, "corps très long borné");
+      t.includes(pg, "B".repeat(19000), "grand plugin utile jusqu'à 20000 caractères");
+      t.ok(!pg.includes("B".repeat(21000)), "corps tronqué à 20000 caractères");
       saveJson(cfgFile, { skill: "alpha" });
       t.deepEq(skillsActiveIds(), ["alpha"], "ancien champ skill repris");
       skillsSetActive(["alpha"]);
@@ -2052,6 +2077,67 @@ group("plugins (/skills)", () => {
       await t.rejects(skillsInstall("https://ai.vth-mc.fr/", { dir }), /invalide/i, "lien sans nom de fichier");
       await t.rejects(skillsInstall("https://example.com/page.md", { dir }), /page web/i, "page HTML refusée");
       t.ok(mock.calls.some((c) => c.url === "https://example.com/page.md"), "téléchargement tenté");
+      await t.rejects(skillsInstall("https://example.com/plugin.html", { dir }), /\.md/i, "lien hors .md refusé");
+    } finally { restoreCfg(saved); }
+  });
+
+  test("skillsInstall accepte un lien externe SKILL.md et déduit l'id de l'en-tête", async (t) => {
+    const dir = t.tmpDir("install-ext");
+    const saved = keepCfg();
+    const raw = "https://raw.githubusercontent.com/nextlevelbuilder/ui-ux-pro-max-skill/refs/heads/main/.claude/skills/ui-ux-pro-max/SKILL.md";
+    try {
+      skillsSetActive([]);
+      const mock = t.mockFetch((url) => {
+        if (url === raw) return textResponse('---\nname: ui-ux-pro-max\ndescription: "Design UI/UX"\n---\n# UI/UX Pro Max - Design Intelligence\nCorps.');
+        return new Response("non", { status: 404 });
+      });
+      const r = await skillsInstall(raw, { dir });
+      t.eq(r.id, "ui-ux-pro-max", "id depuis le nom YAML quand le fichier s'appelle SKILL.md");
+      t.eq(r.name, "UI/UX Pro Max - Design Intelligence");
+      t.includes(r.desc, "Design UI/UX");
+      t.eq(fs.existsSync(path.join(dir, "ui-ux-pro-max.md")), true);
+      t.deepEq(skillsActiveIds(), ["ui-ux-pro-max"], "lien installé puis activé");
+      t.ok(mock.calls.some((c) => c.url === raw), "lien externe téléchargé");
+    } finally { restoreCfg(saved); }
+  });
+
+  test("skillsImportFile importe un fichier .md local (MON PLUGIN.md ou SKILL.md)", async (t) => {
+    const dir = t.tmpDir("import");
+    const dir2 = t.tmpDir("import2");
+    const src = t.tmpDir("md-src");
+    const saved = keepCfg();
+    try {
+      skillsSetActive([]);
+      const f1 = path.join(src, "Mon Super Plugin.md");
+      fs.writeFileSync(f1, "# Mon Super Plugin\n> Fait des choses\nCorps local.");
+      const r = skillsImportFile(f1, { dir });
+      t.eq(r.id, "mon-super-plugin", "id depuis le nom du fichier (accents/espaces acceptés)");
+      t.eq(r.name, "Mon Super Plugin");
+      t.eq(r.desc, "Fait des choses");
+      t.eq(r.replaced, false, "nouveau plugin : pas remplacé");
+      t.deepEq(skillsActiveIds(), ["mon-super-plugin"], "importé puis activé");
+      t.includes(fs.readFileSync(r.file, "utf8"), "Corps local.");
+      const rAgain = skillsImportFile(f1, { dir, activate: false });
+      t.eq(rAgain.replaced, true, "plugin existant signalé comme remplacé");
+      const f2 = path.join(src, "SKILL.md");
+      fs.writeFileSync(f2, '---\nname: ui-ux-pro-max\ndescription: "Design UI/UX"\n---\n# UI/UX Pro Max\nCorps.');
+      const r2 = skillsImportFile(f2, { dir, activate: false });
+      t.eq(r2.id, "ui-ux-pro-max", "SKILL.md générique : id depuis l'en-tête YAML");
+      t.eq(listSkills(dir).length, 2);
+      const r3 = await skillsInstall(f1, { dir: dir2, activate: false });
+      t.eq(r3.id, "mon-super-plugin", "/skills install accepte aussi un chemin local .md");
+      t.eq(fs.existsSync(path.join(dir2, "mon-super-plugin.md")), true);
+      t.throws(() => skillsImportFile(path.join(src, "absent.md"), { dir }), /introuvable/i, "fichier absent");
+      const txt = path.join(src, "notes.txt");
+      fs.writeFileSync(txt, "# Non\nCorps");
+      t.throws(() => skillsImportFile(txt, { dir }), /\.md/i, "extension non .md refusée");
+      const html = path.join(src, "page.md");
+      fs.writeFileSync(html, "<!DOCTYPE html><html></html>");
+      t.throws(() => skillsImportFile(html, { dir }), /page web/i, "page HTML refusée");
+      const big = path.join(src, "big.md");
+      fs.writeFileSync(big, "x".repeat(60001));
+      t.throws(() => skillsImportFile(big, { dir }), /trop gros/i, "fichier trop gros refusé");
+      t.throws(() => skillsImportFile("", { dir }), /manquant/i, "chemin vide refusé");
     } finally { restoreCfg(saved); }
   });
 
@@ -2118,12 +2204,18 @@ group("plugins (/skills)", () => {
   test("le catalogue du site et ses fichiers .md sont cohérents", (t) => {
     const dir = path.join(REPO, "site", "ia-vthgroup", "public", "auracode", "skills");
     const cat = JSON.parse(fs.readFileSync(path.join(dir, "catalog.json"), "utf8"));
-    t.ok(Array.isArray(cat.plugins) && cat.plugins.length >= 8, "au moins 8 plugins");
+    t.ok(Array.isArray(cat.plugins) && cat.plugins.length >= 11, "au moins 11 plugins");
+    const local = cat.plugins.filter((p) => !p.url);
     const ids = new Set();
     for (const p of cat.plugins) {
       t.eq(cleanSkillId(p.id), p.id, "id valide : " + p.id);
       t.ok(!ids.has(p.id), "id unique : " + p.id);
       ids.add(p.id);
+      if (p.url) {
+        t.match(p.url, /^https:\/\//, "URL HTTPS externe : " + p.id);
+        t.eq(p.file, undefined, "pas de fichier local pour : " + p.id);
+        continue;
+      }
       t.eq(p.file, p.id + ".md", "fichier = id.md : " + p.id);
       const txt = fs.readFileSync(path.join(dir, p.file), "utf8");
       const s = skillParse(txt);
@@ -2132,13 +2224,17 @@ group("plugins (/skills)", () => {
       t.ok(txt.length <= 2000, "plugin " + p.id + " tient dans le prompt (<= 2000)");
     }
     const files = fs.readdirSync(dir).filter((f) => f.endsWith(".md"));
-    t.eq(files.length, cat.plugins.length, "aucun .md orphelin");
+    t.eq(files.length, local.length, "aucun .md orphelin");
     const parsed = skillsCatalogParse(cat, "https://ai.vth-mc.fr/auracode/skills/catalog.json");
     t.eq(parsed.length, cat.plugins.length, "catalogue réel accepté par le backend");
     t.eq(parsed[0].url, "https://ai.vth-mc.fr/auracode/skills/" + parsed[0].id + ".md");
+    const ux = parsed.find((p) => p.id === "ui-ux-pro-max");
+    t.ok(ux, "UI/UX Pro Max dans le catalogue");
+    t.eq(ux.url, "https://raw.githubusercontent.com/nextlevelbuilder/ui-ux-pro-max-skill/refs/heads/main/.claude/skills/ui-ux-pro-max/SKILL.md", "UI/UX Pro Max garde son lien GitHub");
     const page = fs.readFileSync(path.join(REPO, "site", "ia-vthgroup", "auracode", "skills", "page.tsx"), "utf8");
     t.includes(page, "/auracode/skills/catalog.json", "page : catalogue local");
     t.includes(page, "/skills install", "page : commande d'installation");
+    t.includes(page, "/skills import", "page : import de fichier .md");
   });
 
   test("parseSkillArgs et handleSkillsCommand (list, on, off, remove, panneau, install)", async (t) => {
@@ -2147,6 +2243,10 @@ group("plugins (/skills)", () => {
     const created = [];
     try {
       t.deepEq(parseSkillArgs('install "Rédacteur de documentation" alpha'), ["install", "Rédacteur de documentation", "alpha"]);
+      t.deepEq(parseSkillArgs("import /tmp/Mon\\ Plugin.md"), ["import", "/tmp/Mon Plugin.md"], "espace échappé par un antislash");
+      t.deepEq(parseSkillArgs("import /tmp/Mon Plugin.md"), ["import", "/tmp/Mon", "Plugin.md"], "chemin non échappé découpé");
+      t.deepEq(parseSkillArgs("import C:\\Users\\moi\\mon-plugin.md"), ["import", "C:\\Users\\moi\\mon-plugin.md"], "antislashs Windows conservés");
+      t.deepEq(parseSkillArgs("import /tmp/O'Connor.md"), ["import", "/tmp/O'Connor.md"], "apostrophe dans un chemin");
       skillsSetActive([]);
       fs.mkdirSync(skillsDir, { recursive: true });
       const logs = [];
@@ -2174,12 +2274,22 @@ group("plugins (/skills)", () => {
       t.ok(modal && modal.title.startsWith("Plugins"), "panneau ouvert");
       t.ok(modal.items.some((it) => it.value === "toggle:alpha" && it.label.startsWith("●")), "alpha marqué actif");
       t.ok(modal.items.some((it) => it.value === "__catalog"), "entrée catalogue");
+      t.ok(modal.items.some((it) => it.value === "__own"), "entrée mon plugin .md");
       t.ok(modal.items.some((it) => it.value === "__site"), "entrée site");
       await modal.cb("toggle:alpha");
       t.ok(!skillsIsActive("alpha"), "panneau : alpha désactivé");
       t.ok(modal && modal.items.some((it) => it.value === "toggle:alpha" && it.label.startsWith("○")), "panneau rouvert avec alpha inactif");
       await modal.cb("toggle:beta");
       t.ok(!skillsIsActive("beta"), "panneau : beta désactivé");
+      await modal.cb("__own");
+      t.ok(modal && modal.title.includes("Mon plugin"), "menu mon plugin ouvert");
+      t.ok(modal.items.some((it) => it.value === "own:file") && modal.items.some((it) => it.value === "own:link"), "choix fichier ou lien .md");
+      logs.length = 0;
+      await modal.cb("own:file");
+      t.ok(logs.some((l) => l.includes("fichier .md")), "aide import de fichier");
+      logs.length = 0;
+      await modal.cb("own:link");
+      t.ok(logs.some((l) => l.toLowerCase().includes("lien") && l.includes(".md")), "aide lien .md");
       logs.length = 0;
       await handleSkillsCommand(screen, "remove alpha");
       t.ok(logs.some((l) => l.includes("Plugin supprimé : alpha")), "message de suppression");
@@ -2199,6 +2309,34 @@ group("plugins (/skills)", () => {
       logs.length = 0;
       await handleSkillsCommand(screen, "remove absent-espace");
       t.ok(logs.some((l) => l.includes("Plugin non installé : absent-espace")), "retrait inconnu signalé");
+      const localMd = path.join(HOME, "mon-plugin.md");
+      fs.writeFileSync(localMd, "# Mon Plugin\n> Local\nContenu local.");
+      logs.length = 0;
+      await handleSkillsCommand(screen, 'import "' + localMd + '"');
+      t.ok(skillsIsActive("mon-plugin"), "/skills import installe et active un fichier .md local");
+      t.ok(logs.some((l) => l.includes("Plugin installé et activé : mon-plugin")), "message d'import local");
+      const imported = path.join(skillsDir, "mon-plugin.md");
+      t.eq(fs.existsSync(imported), true, "fichier local copié dans les plugins");
+      created.push(imported);
+      logs.length = 0;
+      await handleSkillsCommand(screen, 'import "' + localMd + '"');
+      t.ok(logs.some((l) => l.includes("Plugin remplacé et activé : mon-plugin")), "réimport du même fichier : remplacement signalé");
+      try { fs.unlinkSync(localMd); } catch { /* ignore */ }
+      const spacedMd = path.join(HOME, "Mon Plugin Espace.md");
+      fs.writeFileSync(spacedMd, "# Mon Plugin Espace\n> Avec espaces\nCorps.");
+      logs.length = 0;
+      await handleSkillsCommand(screen, "import " + spacedMd);
+      t.ok(skillsIsActive("mon-plugin-espace"), "chemin non échappé avec espaces importé");
+      const spacedDest = path.join(skillsDir, "mon-plugin-espace.md");
+      t.eq(fs.existsSync(spacedDest), true, "fichier avec espaces copié");
+      created.push(spacedDest);
+      try { fs.unlinkSync(spacedMd); } catch { /* ignore */ }
+      logs.length = 0;
+      await handleSkillsCommand(screen, "import");
+      t.ok(logs.some((l) => l.includes("Usage : /skills import")), "import sans chemin : usage");
+      logs.length = 0;
+      await handleSkillsCommand(screen, "create");
+      t.ok(modal && modal.title.includes("Mon plugin"), "/skills create ouvre le menu fichier/lien");
     } finally {
       for (const f of created) { try { fs.unlinkSync(f); } catch { /* ignore */ } }
       restoreCfg(saved);
@@ -2208,7 +2346,7 @@ group("plugins (/skills)", () => {
   test("la commande /skills est déclarée avec ses sous-commandes", (t) => {
     const c = COMMANDS.find((x) => x.name === "/skills");
     t.ok(c, "/skills existe");
-    t.deepEq(c.values, ["list", "install", "on", "off", "remove", "catalog", "web"]);
+    t.deepEq(c.values, ["list", "install", "import", "create", "on", "off", "remove", "catalog", "web"]);
     const legacy = COMMANDS.find((x) => x.name === "/skill");
     t.ok(legacy, "ancien /skill conservé");
     t.includes(AURACODE_ABOUT, "https://ai.vth-mc.fr/auracode/skills", "Aura connaît le catalogue");

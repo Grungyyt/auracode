@@ -207,6 +207,26 @@ export default function SkillsPage() {
               </p>
             </div>
           </div>
+
+          <div className="mx-auto mt-6 max-w-4xl rounded-3xl border border-[#1f1e1d]/10 bg-[#fbf9f4] p-6 text-left sm:p-8">
+            <p className="font-serif text-xl font-semibold tracking-tight">Créer ton propre plugin</p>
+            <p className="mt-2 text-sm leading-relaxed text-[#5f5752]">
+              Un simple fichier <code className="rounded bg-[#1f1e1d]/5 px-1.5 py-0.5 font-mono text-[11px]">.md</code> suffit :
+              un titre <code className="rounded bg-[#1f1e1d]/5 px-1.5 py-0.5 font-mono text-[11px]"># Nom</code>, une ligne{" "}
+              <code className="rounded bg-[#1f1e1d]/5 px-1.5 py-0.5 font-mono text-[11px]">&gt; Description</code>, puis tes
+              consignes. Dans AuraCode :
+            </p>
+            <ul className="mt-4 space-y-2 text-sm leading-relaxed text-[#5f5752]">
+              <li>
+                <code className="rounded bg-[#1f1e1d] px-2 py-1 font-mono text-[11px] text-[#f5f2eb]">/skills import mon-plugin.md</code>{" "}
+                pour un fichier de ton PC (ou glisse le fichier dans le terminal).
+              </li>
+              <li>
+                <code className="rounded bg-[#1f1e1d] px-2 py-1 font-mono text-[11px] text-[#f5f2eb]">/skills install https://exemple.com/mon-plugin.md</code>{" "}
+                pour un lien direct.
+              </li>
+            </ul>
+          </div>
         </section>
 
         <section className="mx-auto max-w-6xl px-6 pb-24">

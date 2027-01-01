@@ -437,7 +437,7 @@ const COMMANDS = [
   { name: "/rewind", desc: "Annule une écriture : /rewind [n|liste]" },
   { name: "/init", desc: "Crée AURA.md (mémoire projet)" },
   { name: "/cost", desc: "Coût estimé de la session" },
-  { name: "/skills", desc: "Plugins : installer, activer", values: ["list", "install", "on", "off", "remove", "catalog", "web"] },
+  { name: "/skills", desc: "Plugins : installer, activer, créer", values: ["list", "install", "import", "create", "on", "off", "remove", "catalog", "web"] },
   { name: "/skill", desc: "Alias : activer un plugin", skills: true },
   { name: "/auto", desc: "Règle auto : /auto <outil> <allow|deny|ask>" },
   { name: "/permissions", desc: "Voir les règles auto" },
@@ -462,12 +462,26 @@ function handleBusyCommand(screen, line) {
   return false;
 }
 
-// Arguments d'une commande /skills : les guillemets gardent les espaces (/skills install "Rédacteur de documentation").
+// Arguments d'une commande /skills : guillemets et\ escapés gardent les espaces (/skills import "/tmp/Mon Plugin.md" ou Mon\ Plugin.md).
 function parseSkillArgs(s) {
   const out = [];
-  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
-  let m;
-  while ((m = re.exec(String(s || "")))) out.push(m[1] != null ? m[1] : m[2] != null ? m[2] : m[3]);
+  const str = String(s || "");
+  let cur = "", quote = "", has = false;
+  for (let i = 0; i < str.length; i++) {
+    const c = str[i];
+    if (quote) {
+      if (c === quote) { quote = ""; continue; }
+      if (c === "\\" && quote === '"' && i + 1 < str.length && (str[i + 1] === '"' || str[i + 1] === "\\")) { cur += str[++i]; continue; }
+      cur += c;
+      continue;
+    }
+    if ((c === '"' || c === "'") && !has) { quote = c; has = true; continue; }
+    if (c === "\\" && i + 1 < str.length && /[\s"'\\]/.test(str[i + 1])) { cur += str[++i]; has = true; continue; }
+    if (/\s/.test(c)) { if (has) { out.push(cur); cur = ""; has = false; } continue; }
+    cur += c;
+    has = true;
+  }
+  if (has) out.push(cur);
   return out;
 }
 
@@ -493,17 +507,48 @@ async function handleSkillsCommand(screen, arg) {
     all.forEach((s) => screen.sys(`  ${isOn(s.id) ? "●" : "○"} ${s.id} — ${s.name}${s.desc ? " : " + s.desc : ""}`));
     screen.sys("Activer/désactiver : /skills on <id> | /skills off <id> · Panneau : /skills");
   };
+  function showOwnMenu() {
+    // Créer son propre plugin : un simple fichier .md, importé du PC ou pris par son lien direct.
+    const items = [
+      { label: "📄 Importer un fichier .md (chemin local)", value: "own:file" },
+      { label: "🔗 Installer avec un lien .md", value: "own:link" },
+    ];
+    screen.openModal("Mon plugin (.md) — Entrée choisir", items, async (v) => {
+      if (!v) { screen.render(); return; }
+      if (v === "own:file") {
+        screen.sys("Import : tape le chemin d'un fichier .md (ou glisse le fichier dans le terminal), puis Entrée.");
+        if (screen.input !== undefined) {
+          screen.input = "/skills import ";
+          screen.cursor = screen.input.length;
+          if (typeof screen.updateCompletion === "function") screen.updateCompletion();
+          screen.render();
+        }
+        return;
+      }
+      if (v === "own:link") {
+        screen.sys("Lien : colle l'adresse directe d'un fichier .md (https://…/mon-skill.md), puis Entrée.");
+        if (screen.input !== undefined) {
+          screen.input = "/skills install ";
+          screen.cursor = screen.input.length;
+          if (typeof screen.updateCompletion === "function") screen.updateCompletion();
+          screen.render();
+        }
+      }
+    });
+  }
   function showInstalled() {
     const items = listSkills().map((s) => ({
       label: `${isOn(s.id) ? "●" : "○"} ${s.id} — ${s.name}`.slice(0, 56),
       value: "toggle:" + s.id,
     }));
-    items.push({ label: "＋ Installer un plugin (en ligne)", value: "__catalog" });
+    items.push({ label: "＋ Installer un plugin (catalogue)", value: "__catalog" });
+    items.push({ label: "＋ Créer / importer mon plugin (.md)", value: "__own" });
     items.push({ label: siteLabel, value: "__site" });
     screen.openModal("Plugins — Entrée activer/désactiver", items, async (v) => {
       if (!v) { screen.render(); return; }
       if (v === "__site") { await openSite(); return; }
       if (v === "__catalog") { await showCatalog(); return; }
+      if (v === "__own") { showOwnMenu(); return; }
       if (!v.startsWith("toggle:")) return;
       const id = v.slice(7);
       const on = !isOn(id);
@@ -559,19 +604,29 @@ async function handleSkillsCommand(screen, arg) {
   if (!sub) { showInstalled(); return; }
   if (["list", "ls", "status", "liste"].includes(sub)) { printList(); return; }
   if (["help", "aide", "?"].includes(sub)) {
-    screen.sys("Plugins : /skills [list | install <id|lien> | on <id> | off [id] | remove <id> | catalog | web]");
-    screen.sys("Sans argument : panneau (Entrée active/désactive). Catalogue : " + SKILLS_SITE);
+    screen.sys("Plugins : /skills [list | install <id|lien.md|fichier.md> | import <fichier.md> | create | on <id> | off [id] | remove <id> | catalog | web]");
+    screen.sys("Mon plugin : un simple fichier .md (titre # Nom, ligne > Description, consignes).");
+    screen.sys("Sans argument : panneau (Entrée active/désactiver). Catalogue : " + SKILLS_SITE);
     return;
   }
   if (["catalog", "catalogue", "browse", "online", "get"].includes(sub)) { await showCatalog(); return; }
   if (["site", "web", "open", "browser", "ouvrir", "page"].includes(sub)) { await openSite(); return; }
-  if (["install", "add", "ajouter"].includes(sub)) {
-    if (!rest.length) { await showCatalog(); return; }
+  const ownSubs = ["install", "add", "ajouter", "import", "upload", "importer", "create", "créer", "creer", "new", "nouveau"];
+  if (ownSubs.includes(sub)) {
+    const isCreate = ["create", "créer", "creer", "new", "nouveau"].includes(sub);
+    const isImport = ["import", "upload", "importer"].includes(sub);
+    if (!rest.length) {
+      if (isCreate) { showOwnMenu(); return; }
+      if (isImport) { screen.sys("Usage : /skills import <chemin.md>  (glisse le fichier .md dans le terminal pour obtenir son chemin)"); return; }
+      await showCatalog(); return;
+    }
     screen.busy = true; screen.render();
-    for (const token of rest) {
+    // Un chemin local non échappé avec espaces (/skills import /tmp/Mon Plugin.md) est reconstitué.
+    const tokens = isImport && rest.length > 1 && !/\.(md|markdown)$/i.test(rest[0]) ? [rest.join(" ")] : rest;
+    for (const token of tokens) {
       try {
         const r = await skillsInstall(token);
-        screen.sys(`Plugin installé et activé : ${r.id} — ${r.name}.`);
+        screen.sys(`${r.replaced ? "Plugin remplacé et activé" : "Plugin installé et activé"} : ${r.id} — ${r.name}.`);
       } catch (e) { screen.sys(`Échec (${token}) : ${e.message}`); }
     }
     screen.busy = false; screen.render();
@@ -610,7 +665,7 @@ async function handleSkillsCommand(screen, arg) {
     screen.render();
     return;
   }
-  screen.sys("Usage : /skills [list | install <id|lien> | on <id> | off [id] | remove <id> | catalog | web]");
+  screen.sys("Usage : /skills [list | install <id|lien.md|fichier.md> | import <fichier.md> | create | on <id> | off [id] | remove <id> | catalog | web]");
 }
 
 class Screen {
@@ -1528,6 +1583,17 @@ class Screen {
       const items = COMMANDS
         .filter((c) => c.name.startsWith("/" + m1[1]))
         .map((c) => ({ insert: c.name + " ", display: `${c.name}  —  ${c.desc}` }));
+      this.completion = items.length ? { items, sel: 0 } : null;
+      return;
+    }
+    // Complétion des chemins de fichiers pour /skills import|upload|importer <chemin.md>.
+    const mf = /^\/skills\s+(import|upload|importer)\s+(.*)$/i.exec(this.input);
+    if (mf) {
+      const frag = mf[2].toLowerCase();
+      const items = scanFiles()
+        .filter((f) => f.toLowerCase().includes(frag))
+        .slice(0, 8)
+        .map((f) => ({ insert: `/skills ${mf[1]} ${f}`, display: f }));
       this.completion = items.length ? { items, sel: 0 } : null;
       return;
     }

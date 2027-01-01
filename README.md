@@ -52,12 +52,13 @@ Les conversations sont enregistrées sur ton PC dans `~/.auracode/conversations.
 
 ## Plugins (`/skills`)
 
-AuraCode a des plugins (compétences) qui donnent à Aura une méthode de travail pour un domaine : développement web, chasse de bugs, rédaction, données, terminal, Git, référencement, design, apprentissage, etc. Le catalogue est sur **https://ai.vth-mc.fr/auracode/skills**.
+AuraCode a des plugins (compétences) qui donnent à Aura une méthode de travail pour un domaine : développement web, chasse de bugs, rédaction, données, terminal, Git, référencement, design, apprentissage, UI/UX Pro Max, etc. Le catalogue est sur **https://ai.vth-mc.fr/auracode/skills**.
 
-- `/skills` ouvre le panneau des plugins : sélectionne un plugin pour l'activer ou le désactiver, ou choisis « Installer un plugin » pour prendre un plugin du catalogue en ligne.
-- `/skills install <id>` installe et active un plugin (exemple : `/skills install web-dev`). Un lien `.md` marche aussi.
+- `/skills` ouvre le panneau des plugins : sélectionne un plugin pour l'activer ou le désactiver, ou choisis « Installer un plugin » pour prendre un plugin du catalogue en ligne. « Créer / importer mon plugin (.md) » propose un fichier ou un lien.
+- `/skills install <id>` installe et active un plugin (exemple : `/skills install web-dev` ou `/skills install ui-ux-pro-max`). Un lien direct vers un fichier `.md` marche aussi : `/skills install https://…/mon-skill.md`.
+- `/skills import <chemin.md>` (ou `/skills upload <chemin.md>`) installe et active un plugin depuis un fichier `.md` de ton PC. Tu peux aussi glisser-déposer le fichier dans le terminal pour obtenir son chemin.
 - `/skills on <id>`, `/skills off [id]` et `/skills remove <id>` activent, désactivent ou suppriment un plugin. Plusieurs plugins peuvent être actifs en même temps.
-- Les plugins sont de simples fichiers Markdown dans `~/.auracode/skills`. Aucun code n'est exécuté : leurs consignes sont ajoutées au prompt d'Aura. L'ancien `/skill <nom>` reste disponible.
+- Ton propre plugin est un simple fichier `.md` : un titre `# Nom`, une ligne `> Description`, puis tes consignes. Les plugins sont enregistrés dans `~/.auracode/skills`. Aucun code n'est exécuté : leurs consignes sont ajoutées au prompt d'Aura. L'ancien `/skill <nom>` reste disponible.
 
 ## Notifications
 

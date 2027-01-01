@@ -25,7 +25,7 @@ const API = AUTOAI_BASE;
 const AURA_NAME = "Aura";
 const AURA_IDENTITY = `Ton nom est ${AURA_NAME} (l'IA d'AuraCode). Si on te demande qui tu es ou comment tu t'appelles, réponds ${AURA_NAME}.`;
 // Ce que l'IA doit savoir d'AuraCode (présentation, créateur, moteur, capacités).
-const AURACODE_ABOUT = `AuraCode (version ${PKG.version}) est un assistant IA en terminal créé par VTH Group, qui pilote le PC de l'utilisateur. ${AURA_NAME} est l'IA d'AuraCode ; présente-toi toujours comme ${AURA_NAME}, sans nom de modèle technique. AuraCode est propulsé par ${AUTOAI_PRODUCT}, un produit de ${AUTOAI_VENDOR} (aucun compte VTH requis). Il fonctionne sur Windows (.exe) ou avec npm, avec une interface plein écran dans le terminal. Il sait lire, écrire, lister et chercher des fichiers, exécuter des commandes shell, ouvrir des fichiers, donner les infos du PC, chercher sur internet et lire des pages web ; par défaut, écrire, exécuter ou ouvrir demande confirmation (sauf règle /auto). Commandes utiles : /help, /new, /effort, /queue, /update, /skills (plugins à installer et activer ; catalogue sur https://ai.vth-mc.fr/auracode/skills) ; en réponse directe : auracode "question". Si on te demande ce qu'est AuraCode, qui l'a créé ou ce qu'il sait faire, réponds avec ces informations sans inventer.`;
+const AURACODE_ABOUT = `AuraCode (version ${PKG.version}) est un assistant IA en terminal créé par VTH Group, qui pilote le PC de l'utilisateur. ${AURA_NAME} est l'IA d'AuraCode ; présente-toi toujours comme ${AURA_NAME}, sans nom de modèle technique. AuraCode est propulsé par ${AUTOAI_PRODUCT}, un produit de ${AUTOAI_VENDOR} (aucun compte VTH requis). Il fonctionne sur Windows (.exe) ou avec npm, avec une interface plein écran dans le terminal. Il sait lire, écrire, lister et chercher des fichiers, exécuter des commandes shell, ouvrir des fichiers, donner les infos du PC, chercher sur internet et lire des pages web ; par défaut, écrire, exécuter ou ouvrir demande confirmation (sauf règle /auto). Commandes utiles : /help, /new, /effort, /queue, /update, /skills (plugins à installer, activer ou créer depuis un fichier .md ; catalogue sur https://ai.vth-mc.fr/auracode/skills) ; en réponse directe : auracode "question". Si on te demande ce qu'est AuraCode, qui l'a créé ou ce qu'il sait faire, réponds avec ces informations sans inventer.`;
 const autoaiSystemPrompt = (lang) => `${AURA_IDENTITY} ${AURACODE_ABOUT} Tu es un assistant utile et concis. Réponds en ${lang}.`;
 const autoaiModel = (m) => AUTOAI_ALIASES[m] || String(m || "").trim() || AUTOAI_DEFAULT_MODEL;
 const autoaiInfoLines = () => [
@@ -576,8 +576,33 @@ function auraFile() {
     return fs.readFileSync(p, "utf8").slice(0, 1500);
   } catch { return ""; }
 }
+const SKILL_FRONTMATTER_RE = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+function skillFrontmatter(text) {
+  // En-tête YAML simple des SKILL.md (--- name: ... description: ... ---).
+  const m = SKILL_FRONTMATTER_RE.exec(String(text || ""));
+  const out = {};
+  if (!m) return out;
+  for (const line of m[1].split(/\r?\n/)) {
+    const mm = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line);
+    if (!mm) continue;
+    let v = mm[2].trim();
+    if (v.length >= 2 && ((v[0] === '"' && v[v.length - 1] === '"') || (v[0] === "'" && v[v.length - 1] === "'"))) {
+      if (v[0] === '"') { try { v = JSON.parse(v); } catch { v = v.slice(1, -1); } }
+      else v = v.slice(1, -1).replace(/''/g, "'");
+    }
+    out[mm[1].toLowerCase()] = v;
+  }
+  return out;
+}
+function skillSlug(v) {
+  // Identifiant propre depuis un nom de fichier ou un titre (accents et espaces acceptés).
+  return String(v == null ? "" : v).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/g, "");
+}
 function skillParse(text) {
-  const lines = String(text || "").split("\n");
+  const raw = String(text || "");
+  const meta = skillFrontmatter(raw);
+  const body = raw.replace(SKILL_FRONTMATTER_RE, "");
+  const lines = body.split(/\r?\n/);
   let name = "", desc = "";
   for (const l of lines) {
     const t = l.trim();
@@ -585,8 +610,29 @@ function skillParse(text) {
     else if (!desc && /^>\s?/.test(t)) desc = t.replace(/^>\s?/, "").trim();
     if (name && desc) break;
   }
+  if (!name) name = String(meta.name || "").trim();
   if (!name && lines.length) name = lines[0].trim().replace(/^#*\s*/, "").slice(0, 40);
-  return { name: name || "sans-nom", desc: desc || "" };
+  if (!desc) desc = String(meta.description || "").trim();
+  return { name: name || "sans-nom", desc: desc.slice(0, 200) };
+}
+function skillIdFromContent(text) {
+  // Pour un fichier générique (SKILL.md), prend l'identifiant dans l'en-tête YAML ou le titre.
+  const meta = skillFrontmatter(text);
+  const direct = cleanSkillId(meta.name);
+  if (direct) return direct;
+  const slug = cleanSkillId(skillSlug(meta.name || ""));
+  if (slug) return slug;
+  return cleanSkillId(skillSlug(skillParse(text).name));
+}
+const SKILL_GENERIC_IDS = ["skill", "plugin", "readme", "index"];
+function skillIdFor(id, text) {
+  // Garde l'id du fichier/lien, sauf nom générique : prend alors celui de l'en-tête ou du titre.
+  const base = cleanSkillId(id);
+  if (base && !SKILL_GENERIC_IDS.includes(base)) return base;
+  return skillIdFromContent(text) || base;
+}
+function skillFileExists(id, dir) {
+  try { return fs.existsSync(path.join(dir || SKILLS_DIR, id + ".md")); } catch { return false; }
 }
 function listSkills(dir) {
   const out = [];
@@ -610,8 +656,8 @@ function listSkills(dir) {
 const SKILLS_SITE = String(process.env.AURACODE_SKILLS_SITE || "https://ai.vth-mc.fr/auracode/skills").replace(/\/+$/, "");
 const SKILLS_CATALOG_FALLBACK = "https://raw.githubusercontent.com/Grungyyt/auracode/main/site/ia-vthgroup/public/auracode/skills/catalog.json";
 const SKILL_TEXT_MAX = 60000;
-const SKILL_PROMPT_MAX = 6000;
-const SKILL_PROMPT_ONE = 2000;
+const SKILL_PROMPT_MAX = 24000;
+const SKILL_PROMPT_ONE = 20000;
 const SKILL_CATALOG_MAX = 100;
 function cleanSkillId(v) {
   const s = String(v == null ? "" : v).trim().toLowerCase();
@@ -729,7 +775,8 @@ function skillWrite(id, text, dir) {
   if (!sid) throw new Error("Identifiant de plugin invalide.");
   let t = String(text == null ? "" : text).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trim();
   if (!t) throw new Error("Plugin vide.");
-  if (/^<(?:!doctype|html|head|body)\b/i.test(t)) throw new Error("Ce lien renvoie une page web, pas un plugin.");
+  const head = t.replace(/^(?:\s*<!--[\s\S]*?-->\s*)+/, "");
+  if (/^<(?:!doctype|html|head|body)\b/i.test(head)) throw new Error("Ce contenu est une page web, pas un plugin.");
   if (t.length > SKILL_TEXT_MAX) throw new Error("Plugin trop gros (max " + SKILL_TEXT_MAX + " caractères).");
   const base = dir || SKILLS_DIR;
   fs.mkdirSync(base, { recursive: true });
@@ -820,7 +867,11 @@ function activeSkillsPrompt(dir) {
     let out = "";
     for (const h of hits) {
       const body = String(h.text || "").trim().slice(0, SKILL_PROMPT_ONE);
-      const block = `\n\n[Plugin AuraCode actif (${h.id}) — ${h.name} :\n${body}]`;
+      // Un plugin .md seul ne peut pas fournir ses scripts/ ni references/ : on prévient Aura.
+      const note = /(?:^|[\s`'"(])(?:scripts\/|references\/)/.test(body)
+        ? "\nNote AuraCode : ce plugin est un fichier .md seul ; les dossiers scripts/ et references/ ne sont pas installés. Applique ses règles directement, sans exécuter ces fichiers."
+        : "";
+      const block = `\n\n[Plugin AuraCode actif (${h.id}) — ${h.name} :${note}\n${body}]`;
       if (out.length + block.length > SKILL_PROMPT_MAX) break;
       out += block;
     }
@@ -844,16 +895,42 @@ function skillRemove(id, dir) {
   if (existed) skillsActivate(actual, false);
   return existed;
 }
+function skillsImportFile(filePath, opts = {}) {
+  // Importe un plugin depuis un simple fichier .md local (chemin ou glisser-déposer dans le terminal).
+  const raw = String(filePath == null ? "" : filePath).trim();
+  if (!raw) throw new Error("Chemin de fichier .md manquant.");
+  if (!/\.(md|markdown)$/i.test(raw)) throw new Error("Fichier .md requis (extension .md).");
+  let abs;
+  try { abs = path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(process.cwd(), raw); } catch { throw new Error("Chemin invalide."); }
+  let st;
+  try { st = fs.statSync(abs); } catch { throw new Error("Fichier introuvable : " + abs); }
+  if (!st.isFile()) throw new Error("Ce n'est pas un fichier : " + abs);
+  if (st.size > SKILL_TEXT_MAX * 4) throw new Error("Plugin trop gros (max " + SKILL_TEXT_MAX + " caractères).");
+  let text;
+  try { text = fs.readFileSync(abs, "utf8").replace(/^\uFEFF/, ""); } catch (e) { throw new Error("Lecture impossible : " + ((e && e.message) || e)); }
+  const stem = path.basename(abs).replace(/\.(md|markdown)$/i, "");
+  const id = skillIdFor(skillSlug(stem), text);
+  if (!id) throw new Error("Nom de fichier invalide : renomme-le (ex. mon-plugin.md).");
+  const replaced = skillFileExists(id, opts.dir);
+  const s = skillWrite(id, text, opts.dir);
+  if (opts.activate !== false) skillsActivate(id, true);
+  return { ...s, path: abs, replaced };
+}
 async function skillsInstall(token, opts = {}) {
-  // Installe un plugin depuis le catalogue (identifiant) ou depuis un lien direct vers un .md.
+  // Installe un plugin depuis le catalogue (id/nom), un lien direct .md, ou un fichier .md local.
   const raw = String(token == null ? "" : token).trim();
-  if (!raw) throw new Error("Identifiant ou lien de plugin manquant.");
+  if (!raw) throw new Error("Identifiant, lien ou fichier .md manquant.");
+  const isUrl = /^https?:\/\//i.test(raw);
+  if (!isUrl && (/\.(md|markdown)$/i.test(raw) || /[\\/]/.test(raw) || fs.existsSync(path.resolve(process.cwd(), raw)))) {
+    return skillsImportFile(raw, opts);
+  }
   let url = "", id = "";
-  if (/^https?:\/\//i.test(raw)) {
+  if (isUrl) {
     url = raw;
     let base = "";
     try { base = decodeURIComponent(new URL(raw).pathname.split("/").filter(Boolean).pop() || ""); } catch { throw new Error("Lien invalide."); }
-    id = cleanSkillId(base.replace(/\.(md|markdown|txt)$/i, ""));
+    if (!/\.(md|markdown)$/i.test(base)) throw new Error("Lien de plugin invalide : utilise un lien direct vers un fichier .md.");
+    id = cleanSkillId(skillSlug(base.replace(/\.(md|markdown)$/i, "")));
     if (!id) throw new Error("Lien de plugin invalide (utilise /skills install <id> ou un lien .md).");
   } else {
     const cat = await skillsCatalogFetch();
@@ -863,9 +940,11 @@ async function skillsInstall(token, opts = {}) {
     url = hit.url; id = hit.id;
   }
   const text = await skillsDownload(url, SKILL_TEXT_MAX);
+  id = skillIdFor(id, text) || id;
+  const replaced = skillFileExists(id, opts.dir);
   const s = skillWrite(id, text, opts.dir);
   if (opts.activate !== false) skillsActivate(id, true);
-  return { ...s, url };
+  return { ...s, url, replaced };
 }
 function openWith(cmd, args) {
   return new Promise((resolve, reject) => {

@@ -102,6 +102,16 @@
       "author": "VTH Group",
       "version": "1.0",
       "file": "teacher.md"
+    },
+    {
+      "id": "ui-ux-pro-max",
+      "name": "UI/UX Pro Max",
+      "desc": "Design d'interface : styles, palettes, polices et règles UX pour le web, mobile et bureau.",
+      "category": "Design",
+      "icon": "✨",
+      "author": "nextlevelbuilder",
+      "version": "1.0",
+      "url": "https://raw.githubusercontent.com/nextlevelbuilder/ui-ux-pro-max-skill/refs/heads/main/.claude/skills/ui-ux-pro-max/SKILL.md"
     }
   ]
 }
