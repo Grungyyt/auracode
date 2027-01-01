@@ -40,6 +40,12 @@ Dans l'interface : `/new` `/delete` `/effort` `/quota` `/image` `/copy` `/export
 
 **F2** affiche l'API actuelle : **AutoAI** (raison : VTH AI est down). AutoAI est un produit de VTH AI.
 
+## Lignes et copie
+
+Pour écrire un message sur plusieurs lignes : `Ctrl+J`, `Shift+Entrée` (si ton terminal l'envoie), `Alt+Entrée`, ou tape `\` puis `Entrée`. Pour un message qui finit par un antislash (par exemple `C:\Users\`), tape deux antislashs à la fin puis `Entrée` deux fois : le premier passe à la ligne, le second envoie le texte avec un seul antislash final. Un collage de plusieurs lignes garde les retours à la ligne sans envoyer le message. `Entrée` envoie le message complet.
+
+`/copy` copie la dernière réponse **en entier** (même pendant qu'Aura l'écrit), avec ses retours à la ligne. `/copy 2` copie la réponse précédente et `/copy all` (ou `/copy tout`) copie toute la conversation. Sous Windows, le texte est transmis à PowerShell en Unicode et les fins de ligne sont mises en CRLF pour être collées avec les bons sauts de ligne.
+
 ## Internet
 
 Aura peut chercher sur internet et lire des pages web. Demande par exemple « cherche sur internet … » ou « lis cette page : https://… ». Deux outils sont utilisés : `web_search` (titre, lien et extrait des résultats) et `fetch_url` (texte de la page, 8 000 caractères maximum). Sans clé, la recherche passe par DuckDuckGo Lite puis Bing ; pour une recherche plus fiable, tu peux définir la variable d'environnement `BRAVE_API_KEY` (clé de l'API Brave Search). Les liens vers le réseau local (localhost, adresses privées) sont refusés.

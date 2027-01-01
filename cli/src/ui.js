@@ -356,7 +356,7 @@ const COMMANDS = [
   { name: "/search", desc: "Chercher du texte : /search <motif>" },
   { name: "/open", desc: "Ouvrir fichier/dossier", files: true },
   { name: "/sysinfo", desc: "Infos du PC" },
-  { name: "/copy", desc: "Copier une réponse : /copy [n]" },
+  { name: "/copy", desc: "Copier une réponse ou tout : /copy [n|all]" },
   { name: "/export", desc: "Sauver en markdown : /export [fichier]" },
   { name: "/update", desc: "Mettre à jour et relancer" },
   { name: "/uninstall", desc: "Désinstaller le programme" },
@@ -731,6 +731,14 @@ async function runUpdateAnimation(screen, work, opts = {}) {
   return { result, error: workErr, cancelled: false, failed: failedFinal, elapsedMs: elapsed };
 }
 
+// Séquence d'Entrée modifiée selon le terminal : CSI-u (13;mod u) ou modifyOtherKeys (27;mod;13 ~).
+// Retourne true (Entrée modifiée = saut de ligne), false (Entrée simple) ou null (séquence non reconnue).
+const parseModifiedEnter = (seq) => {
+  let m = /^\x1b\[13;(\d+)u$/.exec(seq);
+  if (!m) m = /^\x1b\[27;(\d+);13~$/.exec(seq);
+  return m ? parseInt(m[1], 10) > 1 : null;
+};
+
 class Screen {
   constructor(state, updateAvailable) {
     this.state = state;
@@ -753,6 +761,9 @@ class Screen {
     this.lastMaxScroll = 0;
     this.lastViewH = 10;
     this._mouseBuf = null;
+    this._keySeqBuf = null;
+    this.pasting = false;
+    this._pasteCR = false;
     this._clickTargets = [];
     this.thinkSec = null;
     this.quotaText = "";
@@ -799,10 +810,10 @@ class Screen {
     process.stdin.on("keypress", this.boundKey);
     this.boundResize = () => this.render();
     process.stdout.on("resize", this.boundResize);
-    this.boundExit = () => { try { process.stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"); } catch { /* ignore */ } };
+    this.boundExit = () => { try { process.stdout.write("\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"); } catch { /* ignore */ } };
     process.on("exit", this.boundExit);
-    // Écran alterné + molette souris (SGR) + effacement complet.
-    process.stdout.write("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H");
+    // Écran alterné + molette souris (SGR) + collage entre crochets + effacement complet.
+    process.stdout.write("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[2J\x1b[H");
     this.render();
   }
 
@@ -813,7 +824,7 @@ class Screen {
       if (this.timer) { try { clearInterval(this.timer.iv); } catch { /* ignore */ } this.timer = null; }
       try { (this.watchers || []).forEach((w) => { try { w.watcher.close(); } catch { /* ignore */ } }); } catch { /* ignore */ }
       try { if (this.serve) this.serve.close(); } catch { /* ignore */ }
-      process.stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?25h");
+      process.stdout.write("\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?25h");
       if (this.boundKey) process.stdin.removeListener("keypress", this.boundKey);
       if (this.boundResize) process.stdout.removeListener("resize", this.boundResize);
       if (this.boundExit) process.removeListener("exit", this.boundExit);
@@ -894,8 +905,10 @@ class Screen {
 
   openHelp() {
     const rows = [
-      "↑↓ historique • Tab compléter • Ctrl+J saut de ligne",
-      "Ctrl+P palette • F1 aide • F2 API • F3 session",
+      "↑↓ historique • Tab compléter • Ctrl+P palette • F1 aide",
+      "Nouvelle ligne : Ctrl+J ou \\+Entrée, Shift+Entrée si géré",
+      "Antislash final : tape \\\\ puis Entrée (2 fois)",
+      "F2 API • F3 session • /copy [n|all] copie une réponse ou tout",
       "Molette / PgUp PgDn : remonter le chat • Échap annuler",
       "Pendant une réponse : Entrée ajoute à la file d'attente",
       "Internet : « cherche sur internet … » ou « lis https://… »",
@@ -1705,10 +1718,10 @@ class Screen {
       const inLen = this.input.length;
       let boxTitle = this.busy
         ? `─ Écris ton message… (${inLen}) ── Entrée = ajouter à la file `
-        : `─ Écris ton message… (${inLen}) ── Ctrl+J ligne, @fichier `;
+        : `─ Écris ton message… (${inLen}) ── Ctrl+J ou \\+Entrée = ligne, @fichier `;
       let boxTitleOut = this.busy
         ? `${P.dim}─ Écris ton message… ${P.reset + P.lavender}(${inLen})${P.reset + P.dim} ── Entrée = ajouter à la file `
-        : `${P.dim}─ Écris ton message… ${P.reset + P.lavender}(${inLen})${P.reset + P.dim} ── Ctrl+J ligne, @fichier `;
+        : `${P.dim}─ Écris ton message… ${P.reset + P.lavender}(${inLen})${P.reset + P.dim} ── Ctrl+J ou \\+Entrée = ligne, @fichier `;
       if (inR.rows.length > inR.shown.length) {
         boxTitle = `─ ↑↓ ${inR.start + 1}-${inR.start + inR.shown.length}/${inR.rows.length} ─ `;
         boxTitleOut = P.dim + boxTitle;
@@ -1920,6 +1933,18 @@ class Screen {
     if (this.onLine && !this.stopped) this.onLine(line);
   }
 
+  insertInputNewline() {
+    this.input = this.input.slice(0, this.cursor) + "\n" + this.input.slice(this.cursor);
+    this.cursor++;
+    this.onEdit();
+  }
+
+  applyEnterSequence(mod) {
+    if (this.modal || this.confirmState) return;
+    if (mod) this.insertInputNewline();
+    else this.submit();
+  }
+
   handleKey(str, key) {
     // Événements souris SGR (molette) : \x1b[<bouton;col;ligneM|m
     if (this._mouseBuf !== null) {
@@ -1941,6 +1966,26 @@ class Screen {
       this._mouseBuf = null;
     }
     if (key.sequence === "\x1b[<") { this._mouseBuf = ""; return; }
+    // Collage entre crochets : les retours à la ligne restent dans la saisie.
+    if (key.name === "paste-start") { this.pasting = true; this._pasteCR = false; return; }
+    if (key.name === "paste-end") { this.pasting = false; this._pasteCR = false; return; }
+    const wasPasteCR = this._pasteCR;
+    this._pasteCR = false;
+    // Shift/Ctrl/Alt+Entrée selon le terminal (séquences CSI-u ou modifyOtherKeys).
+    if (this._keySeqBuf !== null) {
+      const piece = key.sequence && !str ? String(key.sequence) : String(str || key.sequence || "");
+      this._keySeqBuf += piece;
+      const mod = parseModifiedEnter(this._keySeqBuf);
+      if (mod !== null) { this._keySeqBuf = null; this.applyEnterSequence(mod); return; }
+      if (this._keySeqBuf.length > 24 || !/^\x1b\[(?:13|27);[0-9;]*$/.test(this._keySeqBuf)) this._keySeqBuf = null;
+      return;
+    }
+    const rawSeq = String(key.sequence || str || "");
+    // Node readline peut mettre key.name à undefined ou à la chaîne "undefined" pour une séquence inconnue.
+    const noName = !key.name || key.name === "undefined";
+    if (noName && /^\x1b\[(?:13|27);[0-9;]*$/.test(rawSeq)) { this._keySeqBuf = rawSeq; return; }
+    const seqMod = noName ? parseModifiedEnter(rawSeq) : null;
+    if (seqMod !== null) { this.applyEnterSequence(seqMod); return; }
     if (key.ctrl && (key.name === "c" || key.name === "d")) { this.quit(); return; }
     if (this.updatePanel) return;
     const pageStep = Math.max(3, (this.lastViewH || 10) - 2);
@@ -2018,14 +2063,25 @@ class Screen {
     if (key.ctrl && key.name === "o") { if (typeof this.onQuickSwitch === "function") this.onQuickSwitch(); else { this.input = "/conv "; this.cursor = this.input.length; this.onEdit(); } return; }
     if (key.name === "f1") { this.openHelp(); return; }
     if (key.name === "f3") { this.toggleAccount(); return; }
-    if (str === "\n" || (key.meta && key.name === "return")) {
-      this.input = this.input.slice(0, this.cursor) + "\n" + this.input.slice(this.cursor);
-      this.cursor++;
-      this.onEdit();
+    const enterKey = key.name === "return" || key.name === "enter";
+    if (str === "\n" || (enterKey && (key.meta || key.ctrl || key.shift)) || (this.pasting && enterKey)) {
+      // Collage CRLF : un seul saut de ligne pour un retour Windows.
+      if (this.pasting && wasPasteCR && key.name === "enter" && str === "\n") return;
+      this.insertInputNewline();
+      if (this.pasting && str === "\r") this._pasteCR = true;
+      return;
+    }
+    if (enterKey) {
+      // « \ » en fin de ligne puis Entrée = continuer sur la ligne suivante.
+      if (key.name === "return" && this.cursor > 0 && this.input[this.cursor - 1] === "\\") {
+        this.input = this.input.slice(0, this.cursor - 1) + "\n" + this.input.slice(this.cursor);
+        this.onEdit();
+        return;
+      }
+      this.submit();
       return;
     }
     switch (key.name) {
-      case "return": this.submit(); return;
       case "backspace":
         if (this.cursor > 0) {
           this.input = this.input.slice(0, this.cursor - 1) + this.input.slice(this.cursor);

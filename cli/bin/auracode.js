@@ -13,7 +13,7 @@ const path = require("path");
 const readline = require("readline");
 const crypto = require("crypto");
 const net = require("net");
-const { exec, execFile, execSync, spawn } = require("child_process");
+const { exec, execFile, execFileSync, execSync, spawn } = require("child_process");
 const https = require("https");
 const http = require("http");
 
@@ -22,7 +22,7 @@ const CONFIG_FILE = path.join(HOME, "config.json");
 const SESSIONS_FILE = path.join(HOME, "sessions.json");
 const HIST_FILE = path.join(HOME, "history.json");
 
-const PKG = { version: "27.2.0.0.3" };
+const PKG = { version: "27.2.0.0.4" };
 const DISCORD_CLIENT_ID = "1560995251307552848";
 let discordSock = null;
 let discordReady = false;
@@ -1432,9 +1432,64 @@ const NOTES_FILE = path.join(HOME, "notes.json");
 const TODOS_FILE = path.join(HOME, "todos.json");
 const loadList = (p) => { try { const a = JSON.parse(fs.readFileSync(p, "utf8")); return Array.isArray(a) ? a : []; } catch { return []; } };
 const saveList = (p, a) => { try { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(a, null, 2)); return true; } catch { return false; } };
+// Texte complet d'un message : m.full contient la réponse finie même pendant l'écriture.
+const fullMessageText = (m) => String((m && (m.full != null ? m.full : m.text)) || "");
 // Export.
 const escapeHtml = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const exportTxt = (messages) => messages.map((m) => m.role === "user" ? `Toi : ${m.text}` : m.role === "assistant" ? `Aura : ${m.text}` : m.role === "tool" ? `⚙ ${m.name} : ${m.output || ""}` : `${m.text}`).join("\n\n");
+const exportTxt = (messages) => messages.map((m) => m.role === "user" ? `Toi : ${m.text}` : m.role === "assistant" ? `Aura : ${fullMessageText(m)}` : m.role === "tool" ? `⚙ ${m.name} : ${m.output || ""}` : `${m.text}`).join("\n\n");
+// Contenu prêt à copier (/copy) : n-ième dernière réponse, ou toute la conversation.
+const copyPayload = (messages, arg) => {
+  const list = Array.isArray(messages) ? messages : [];
+  const a = String(arg == null ? "" : arg).trim().toLowerCase();
+  if (["all", "tout", "conv", "conversation"].includes(a)) {
+    const text = exportTxt(list.filter((m) => m && (m.role === "user" || m.role === "assistant" || m.role === "tool")));
+    return text.trim() ? { kind: "all", text } : null;
+  }
+  const n = Math.max(1, parseInt(a, 10) || 1);
+  const lasts = list.filter((m) => m && m.role === "assistant" && fullMessageText(m).trim());
+  const msg = lasts[lasts.length - n];
+  return msg ? { kind: "reply", text: fullMessageText(msg) } : null;
+};
+// Texte du presse-papiers : fins de ligne normalisées, CRLF sous Windows pour garder les sauts de ligne.
+const clipboardFormat = (text, platform) => {
+  const s = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+  return (platform || process.platform) === "win32" ? s.replace(/\n/g, "\r\n") : s;
+};
+// Commande de copie système. Sous Windows, PowerShell reçoit le texte en base64 (Unicode fiable).
+const clipboardPlan = (text, platform) => {
+  const plat = platform || process.platform;
+  if (plat === "win32") {
+    const b64 = Buffer.from(clipboardFormat(text, plat), "utf8").toString("base64");
+    return {
+      cmd: "powershell.exe",
+      args: ["-NoProfile", "-NonInteractive", "-STA", "-Command", "$ErrorActionPreference='Stop'; $b=[Console]::In.ReadToEnd(); if (-not $b) { exit 2 }; Set-Clipboard -Value ([System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($b)))"],
+      input: b64,
+    };
+  }
+  const input = clipboardFormat(text, plat);
+  if (plat === "darwin") return { cmd: "pbcopy", args: [], input };
+  return { cmd: "xclip", args: ["-selection", "clipboard"], input };
+};
+function copyToClipboard(text, opts = {}) {
+  const plat = opts.platform || process.platform;
+  const plan = clipboardPlan(text, plat);
+  if (plat === "win32") {
+    try {
+      const run = opts.execFileSync || execFileSync;
+      run(plan.cmd, plan.args, { input: plan.input, windowsHide: true, timeout: 10000 });
+      return plan;
+    } catch {
+      // Repli : clip.exe, avec des fins de ligne CRLF.
+      const fb = { cmd: "clip", args: [], input: clipboardFormat(text, plat) };
+      const runClip = opts.execSync || execSync;
+      runClip(fb.cmd, { input: fb.input, windowsHide: true });
+      return fb;
+    }
+  }
+  const run = opts.execSync || execSync;
+  run(plan.cmd, { input: plan.input });
+  return plan;
+}
 const exportHtml = (messages) => {
   const rows = messages.map((m) => {
     const cls = m.role === "user" ? "user" : m.role === "assistant" ? "aura" : "sys";
@@ -4397,7 +4452,7 @@ const COMMANDS = [
   { name: "/search", desc: "Chercher du texte : /search <motif>" },
   { name: "/open", desc: "Ouvrir fichier/dossier", files: true },
   { name: "/sysinfo", desc: "Infos du PC" },
-  { name: "/copy", desc: "Copier une réponse : /copy [n]" },
+  { name: "/copy", desc: "Copier une réponse ou tout : /copy [n|all]" },
   { name: "/export", desc: "Sauver en markdown : /export [fichier]" },
   { name: "/update", desc: "Mettre à jour et relancer" },
   { name: "/uninstall", desc: "Désinstaller le programme" },
@@ -4772,6 +4827,14 @@ async function runUpdateAnimation(screen, work, opts = {}) {
   return { result, error: workErr, cancelled: false, failed: failedFinal, elapsedMs: elapsed };
 }
 
+// Séquence d'Entrée modifiée selon le terminal : CSI-u (13;mod u) ou modifyOtherKeys (27;mod;13 ~).
+// Retourne true (Entrée modifiée = saut de ligne), false (Entrée simple) ou null (séquence non reconnue).
+const parseModifiedEnter = (seq) => {
+  let m = /^\x1b\[13;(\d+)u$/.exec(seq);
+  if (!m) m = /^\x1b\[27;(\d+);13~$/.exec(seq);
+  return m ? parseInt(m[1], 10) > 1 : null;
+};
+
 class Screen {
   constructor(state, updateAvailable) {
     this.state = state;
@@ -4794,6 +4857,9 @@ class Screen {
     this.lastMaxScroll = 0;
     this.lastViewH = 10;
     this._mouseBuf = null;
+    this._keySeqBuf = null;
+    this.pasting = false;
+    this._pasteCR = false;
     this._clickTargets = [];
     this.thinkSec = null;
     this.quotaText = "";
@@ -4840,10 +4906,10 @@ class Screen {
     process.stdin.on("keypress", this.boundKey);
     this.boundResize = () => this.render();
     process.stdout.on("resize", this.boundResize);
-    this.boundExit = () => { try { process.stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"); } catch { /* ignore */ } };
+    this.boundExit = () => { try { process.stdout.write("\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"); } catch { /* ignore */ } };
     process.on("exit", this.boundExit);
-    // Écran alterné + molette souris (SGR) + effacement complet.
-    process.stdout.write("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H");
+    // Écran alterné + molette souris (SGR) + collage entre crochets + effacement complet.
+    process.stdout.write("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[2J\x1b[H");
     this.render();
   }
 
@@ -4854,7 +4920,7 @@ class Screen {
       if (this.timer) { try { clearInterval(this.timer.iv); } catch { /* ignore */ } this.timer = null; }
       try { (this.watchers || []).forEach((w) => { try { w.watcher.close(); } catch { /* ignore */ } }); } catch { /* ignore */ }
       try { if (this.serve) this.serve.close(); } catch { /* ignore */ }
-      process.stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?25h");
+      process.stdout.write("\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?25h");
       if (this.boundKey) process.stdin.removeListener("keypress", this.boundKey);
       if (this.boundResize) process.stdout.removeListener("resize", this.boundResize);
       if (this.boundExit) process.removeListener("exit", this.boundExit);
@@ -4935,8 +5001,10 @@ class Screen {
 
   openHelp() {
     const rows = [
-      "↑↓ historique • Tab compléter • Ctrl+J saut de ligne",
-      "Ctrl+P palette • F1 aide • F2 API • F3 session",
+      "↑↓ historique • Tab compléter • Ctrl+P palette • F1 aide",
+      "Nouvelle ligne : Ctrl+J ou \\+Entrée, Shift+Entrée si géré",
+      "Antislash final : tape \\\\ puis Entrée (2 fois)",
+      "F2 API • F3 session • /copy [n|all] copie une réponse ou tout",
       "Molette / PgUp PgDn : remonter le chat • Échap annuler",
       "Pendant une réponse : Entrée ajoute à la file d'attente",
       "Internet : « cherche sur internet … » ou « lis https://… »",
@@ -5746,10 +5814,10 @@ class Screen {
       const inLen = this.input.length;
       let boxTitle = this.busy
         ? `─ Écris ton message… (${inLen}) ── Entrée = ajouter à la file `
-        : `─ Écris ton message… (${inLen}) ── Ctrl+J ligne, @fichier `;
+        : `─ Écris ton message… (${inLen}) ── Ctrl+J ou \\+Entrée = ligne, @fichier `;
       let boxTitleOut = this.busy
         ? `${P.dim}─ Écris ton message… ${P.reset + P.lavender}(${inLen})${P.reset + P.dim} ── Entrée = ajouter à la file `
-        : `${P.dim}─ Écris ton message… ${P.reset + P.lavender}(${inLen})${P.reset + P.dim} ── Ctrl+J ligne, @fichier `;
+        : `${P.dim}─ Écris ton message… ${P.reset + P.lavender}(${inLen})${P.reset + P.dim} ── Ctrl+J ou \\+Entrée = ligne, @fichier `;
       if (inR.rows.length > inR.shown.length) {
         boxTitle = `─ ↑↓ ${inR.start + 1}-${inR.start + inR.shown.length}/${inR.rows.length} ─ `;
         boxTitleOut = P.dim + boxTitle;
@@ -5961,6 +6029,18 @@ class Screen {
     if (this.onLine && !this.stopped) this.onLine(line);
   }
 
+  insertInputNewline() {
+    this.input = this.input.slice(0, this.cursor) + "\n" + this.input.slice(this.cursor);
+    this.cursor++;
+    this.onEdit();
+  }
+
+  applyEnterSequence(mod) {
+    if (this.modal || this.confirmState) return;
+    if (mod) this.insertInputNewline();
+    else this.submit();
+  }
+
   handleKey(str, key) {
     // Événements souris SGR (molette) : \x1b[<bouton;col;ligneM|m
     if (this._mouseBuf !== null) {
@@ -5982,6 +6062,26 @@ class Screen {
       this._mouseBuf = null;
     }
     if (key.sequence === "\x1b[<") { this._mouseBuf = ""; return; }
+    // Collage entre crochets : les retours à la ligne restent dans la saisie.
+    if (key.name === "paste-start") { this.pasting = true; this._pasteCR = false; return; }
+    if (key.name === "paste-end") { this.pasting = false; this._pasteCR = false; return; }
+    const wasPasteCR = this._pasteCR;
+    this._pasteCR = false;
+    // Shift/Ctrl/Alt+Entrée selon le terminal (séquences CSI-u ou modifyOtherKeys).
+    if (this._keySeqBuf !== null) {
+      const piece = key.sequence && !str ? String(key.sequence) : String(str || key.sequence || "");
+      this._keySeqBuf += piece;
+      const mod = parseModifiedEnter(this._keySeqBuf);
+      if (mod !== null) { this._keySeqBuf = null; this.applyEnterSequence(mod); return; }
+      if (this._keySeqBuf.length > 24 || !/^\x1b\[(?:13|27);[0-9;]*$/.test(this._keySeqBuf)) this._keySeqBuf = null;
+      return;
+    }
+    const rawSeq = String(key.sequence || str || "");
+    // Node readline peut mettre key.name à undefined ou à la chaîne "undefined" pour une séquence inconnue.
+    const noName = !key.name || key.name === "undefined";
+    if (noName && /^\x1b\[(?:13|27);[0-9;]*$/.test(rawSeq)) { this._keySeqBuf = rawSeq; return; }
+    const seqMod = noName ? parseModifiedEnter(rawSeq) : null;
+    if (seqMod !== null) { this.applyEnterSequence(seqMod); return; }
     if (key.ctrl && (key.name === "c" || key.name === "d")) { this.quit(); return; }
     if (this.updatePanel) return;
     const pageStep = Math.max(3, (this.lastViewH || 10) - 2);
@@ -6059,14 +6159,25 @@ class Screen {
     if (key.ctrl && key.name === "o") { if (typeof this.onQuickSwitch === "function") this.onQuickSwitch(); else { this.input = "/conv "; this.cursor = this.input.length; this.onEdit(); } return; }
     if (key.name === "f1") { this.openHelp(); return; }
     if (key.name === "f3") { this.toggleAccount(); return; }
-    if (str === "\n" || (key.meta && key.name === "return")) {
-      this.input = this.input.slice(0, this.cursor) + "\n" + this.input.slice(this.cursor);
-      this.cursor++;
-      this.onEdit();
+    const enterKey = key.name === "return" || key.name === "enter";
+    if (str === "\n" || (enterKey && (key.meta || key.ctrl || key.shift)) || (this.pasting && enterKey)) {
+      // Collage CRLF : un seul saut de ligne pour un retour Windows.
+      if (this.pasting && wasPasteCR && key.name === "enter" && str === "\n") return;
+      this.insertInputNewline();
+      if (this.pasting && str === "\r") this._pasteCR = true;
+      return;
+    }
+    if (enterKey) {
+      // « \ » en fin de ligne puis Entrée = continuer sur la ligne suivante.
+      if (key.name === "return" && this.cursor > 0 && this.input[this.cursor - 1] === "\\") {
+        this.input = this.input.slice(0, this.cursor - 1) + "\n" + this.input.slice(this.cursor);
+        this.onEdit();
+        return;
+      }
+      this.submit();
       return;
     }
     switch (key.name) {
-      case "return": this.submit(); return;
       case "backspace":
         if (this.cursor > 0) {
           this.input = this.input.slice(0, this.cursor - 1) + this.input.slice(this.cursor);
@@ -6599,15 +6710,11 @@ async function runTUI(state, updateAvailable, opts = {}) {
           return;
         }
         case "copy": {
-          const n = Math.max(1, parseInt(arg, 10) || 1);
-          const lasts = screen.messages.filter((m) => m.role === "assistant" && (m.text || "").trim());
-          const last = lasts[lasts.length - n];
-          if (!last) { screen.sys("Rien à copier."); return; }
+          const payload = copyPayload(screen.messages, arg);
+          if (!payload) { screen.sys("Rien à copier."); return; }
           try {
-            if (process.platform === "win32") execSync("clip", { input: last.text });
-            else if (process.platform === "darwin") execSync("pbcopy", { input: last.text });
-            else execSync("xclip -selection clipboard", { input: last.text });
-            screen.sys("Réponse copiée.");
+            copyToClipboard(payload.text);
+            screen.sys(payload.kind === "all" ? "Conversation copiée (texte entier)." : "Réponse copiée.");
           } catch (e) { screen.sys("Copie impossible : " + e.message); }
           return;
         }

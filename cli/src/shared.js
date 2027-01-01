@@ -6,7 +6,7 @@ const path = require("path");
 const readline = require("readline");
 const crypto = require("crypto");
 const net = require("net");
-const { exec, execFile, execSync, spawn } = require("child_process");
+const { exec, execFile, execFileSync, execSync, spawn } = require("child_process");
 const https = require("https");
 const http = require("http");
 
@@ -1425,9 +1425,64 @@ const NOTES_FILE = path.join(HOME, "notes.json");
 const TODOS_FILE = path.join(HOME, "todos.json");
 const loadList = (p) => { try { const a = JSON.parse(fs.readFileSync(p, "utf8")); return Array.isArray(a) ? a : []; } catch { return []; } };
 const saveList = (p, a) => { try { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(a, null, 2)); return true; } catch { return false; } };
+// Texte complet d'un message : m.full contient la réponse finie même pendant l'écriture.
+const fullMessageText = (m) => String((m && (m.full != null ? m.full : m.text)) || "");
 // Export.
 const escapeHtml = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const exportTxt = (messages) => messages.map((m) => m.role === "user" ? `Toi : ${m.text}` : m.role === "assistant" ? `Aura : ${m.text}` : m.role === "tool" ? `⚙ ${m.name} : ${m.output || ""}` : `${m.text}`).join("\n\n");
+const exportTxt = (messages) => messages.map((m) => m.role === "user" ? `Toi : ${m.text}` : m.role === "assistant" ? `Aura : ${fullMessageText(m)}` : m.role === "tool" ? `⚙ ${m.name} : ${m.output || ""}` : `${m.text}`).join("\n\n");
+// Contenu prêt à copier (/copy) : n-ième dernière réponse, ou toute la conversation.
+const copyPayload = (messages, arg) => {
+  const list = Array.isArray(messages) ? messages : [];
+  const a = String(arg == null ? "" : arg).trim().toLowerCase();
+  if (["all", "tout", "conv", "conversation"].includes(a)) {
+    const text = exportTxt(list.filter((m) => m && (m.role === "user" || m.role === "assistant" || m.role === "tool")));
+    return text.trim() ? { kind: "all", text } : null;
+  }
+  const n = Math.max(1, parseInt(a, 10) || 1);
+  const lasts = list.filter((m) => m && m.role === "assistant" && fullMessageText(m).trim());
+  const msg = lasts[lasts.length - n];
+  return msg ? { kind: "reply", text: fullMessageText(msg) } : null;
+};
+// Texte du presse-papiers : fins de ligne normalisées, CRLF sous Windows pour garder les sauts de ligne.
+const clipboardFormat = (text, platform) => {
+  const s = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+  return (platform || process.platform) === "win32" ? s.replace(/\n/g, "\r\n") : s;
+};
+// Commande de copie système. Sous Windows, PowerShell reçoit le texte en base64 (Unicode fiable).
+const clipboardPlan = (text, platform) => {
+  const plat = platform || process.platform;
+  if (plat === "win32") {
+    const b64 = Buffer.from(clipboardFormat(text, plat), "utf8").toString("base64");
+    return {
+      cmd: "powershell.exe",
+      args: ["-NoProfile", "-NonInteractive", "-STA", "-Command", "$ErrorActionPreference='Stop'; $b=[Console]::In.ReadToEnd(); if (-not $b) { exit 2 }; Set-Clipboard -Value ([System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($b)))"],
+      input: b64,
+    };
+  }
+  const input = clipboardFormat(text, plat);
+  if (plat === "darwin") return { cmd: "pbcopy", args: [], input };
+  return { cmd: "xclip", args: ["-selection", "clipboard"], input };
+};
+function copyToClipboard(text, opts = {}) {
+  const plat = opts.platform || process.platform;
+  const plan = clipboardPlan(text, plat);
+  if (plat === "win32") {
+    try {
+      const run = opts.execFileSync || execFileSync;
+      run(plan.cmd, plan.args, { input: plan.input, windowsHide: true, timeout: 10000 });
+      return plan;
+    } catch {
+      // Repli : clip.exe, avec des fins de ligne CRLF.
+      const fb = { cmd: "clip", args: [], input: clipboardFormat(text, plat) };
+      const runClip = opts.execSync || execSync;
+      runClip(fb.cmd, { input: fb.input, windowsHide: true });
+      return fb;
+    }
+  }
+  const run = opts.execSync || execSync;
+  run(plan.cmd, { input: plan.input });
+  return plan;
+}
 const exportHtml = (messages) => {
   const rows = messages.map((m) => {
     const cls = m.role === "user" ? "user" : m.role === "assistant" ? "aura" : "sys";

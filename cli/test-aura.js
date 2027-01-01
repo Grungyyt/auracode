@@ -67,6 +67,7 @@ const EXPORTS = [
   "getSessionId", "setSessionId", "localSessions", "localConversationLoad", "localConversationSave", "localConversationClear", "localConversationDelete", "CONVERSATIONS_FILE",
   "cmpVer", "stripAnsi", "wrapText", "wrapRows", "mdInline", "truncVis", "vbar", "calcExpr", "parseDur",
   "exportTxt", "exportHtml", "findMatches", "fmtSize", "loadJson", "saveJson",
+  "fullMessageText", "copyPayload", "clipboardFormat", "clipboardPlan", "copyToClipboard",
   "notifClean", "extractQuestion", "replyAsksQuestion", "notifTerminalSeq", "notifCommand", "sendNotification", "notifyTaskDone", "notifyTurnEnd", "notifyQuestion",
   "Screen", "COMMANDS", "handleBusyCommand", "CONFIG_FILE",
   "findClickTargets", "wrapLines", "openPath", "underlineSpans",
@@ -101,6 +102,7 @@ const {
   getSessionId, setSessionId, localSessions, localConversationLoad, localConversationSave, localConversationClear, localConversationDelete, CONVERSATIONS_FILE,
   cmpVer, stripAnsi, wrapText, wrapRows, mdInline, truncVis, vbar, calcExpr, parseDur,
   exportTxt, exportHtml, findMatches, fmtSize, loadJson, saveJson,
+  fullMessageText, copyPayload, clipboardFormat, clipboardPlan, copyToClipboard,
   notifClean, extractQuestion, replyAsksQuestion, notifTerminalSeq, notifCommand, sendNotification, notifyTaskDone, notifyTurnEnd, notifyQuestion,
   Screen, COMMANDS, handleBusyCommand, CONFIG_FILE,
   findClickTargets, wrapLines, openPath, underlineSpans,
@@ -2030,6 +2032,52 @@ group("interface terminal (Screen)", () => {
     t.eq(s.input, "brouillon", "historique : retour au brouillon");
   });
 
+  test("saisie multi-ligne : Ctrl+J, Shift/Ctrl+Entrée, antislash+Entrée et collage gardent les lignes", async (t) => {
+    const s = makeScreen(t, { cols: 80, rows: 24 });
+    const sent = [];
+    s.onLine = (line) => sent.push(line);
+    const type = (str) => { for (const ch of str) s.handleKey(ch, { name: ch === " " ? "space" : ch, sequence: ch }); };
+    await t.captureStdout(() => {
+      type("Ligne 1");
+      s.handleKey("\n", { name: "enter", sequence: "\n" }); // Ctrl+J / LF
+      type("Ligne 2");
+    });
+    t.eq(s.input, "Ligne 1\nLigne 2", "Ctrl+J insère une nouvelle ligne");
+    t.eq(s.cursor, 15, "curseur sur la deuxième ligne");
+    t.eq(sent.length, 0, "aucun envoi pendant la saisie multi-ligne");
+    await t.captureStdout(() => s.handleKey("", { name: undefined, sequence: "\x1b[13;2u" }));
+    t.eq(s.input, "Ligne 1\nLigne 2\n", "Shift+Entrée (CSI-u) ajoute une ligne");
+    await t.captureStdout(() => {
+      s.handleKey("", { name: undefined, sequence: "\x1b[27;5;" });
+      s.handleKey("1", { name: "1", sequence: "1" });
+      s.handleKey("3", { name: "3", sequence: "3" });
+      s.handleKey("~", { name: "~", sequence: "~" });
+    });
+    t.eq(s.input, "Ligne 1\nLigne 2\n\n", "Ctrl+Entrée (modifyOtherKeys découpé) ajoute une ligne");
+    await t.captureStdout(() => { type("x\\"); });
+    await t.captureStdout(() => s.handleKey("\r", { name: "return", sequence: "\r" }));
+    t.eq(s.input, "Ligne 1\nLigne 2\n\nx\n", "antislash + Entrée = ligne suivante");
+    t.eq(sent.length, 0, "l'antislash ne déclenche pas l'envoi");
+    await t.captureStdout(() => {
+      s.handleKey("", { name: "paste-start" });
+      type("a");
+      s.handleKey("\r", { name: "return", sequence: "\r" });
+      s.handleKey("\n", { name: "enter", sequence: "\n" });
+      type("b");
+      s.handleKey("", { name: "paste-end" });
+    });
+    t.eq(s.input, "Ligne 1\nLigne 2\n\nx\na\nb", "collage CRLF : un seul saut par ligne");
+    t.eq(sent.length, 0, "le collage n'envoie pas le message");
+    await t.captureStdout(() => s.handleKey("\r", { name: "return", sequence: "\r" }));
+    t.deepEq(sent, ["Ligne 1\nLigne 2\n\nx\na\nb"], "Entrée envoie le message avec toutes ses lignes");
+    t.eq(s.input, "", "saisie vidée après envoi");
+    const helpOut = plain(await t.captureStdout(() => s.openHelp()));
+    t.includes(helpOut, "Nouvelle ligne");
+    t.includes(helpOut, "Shift+Entrée");
+    t.includes(helpOut, "Antislash final");
+    t.includes(helpOut, "/copy");
+  });
+
   test("aide et commandes attendues", async (t) => {
     const s = makeScreen(t, { cols: 90, rows: 26 });
     const out = await t.captureStdout(() => s.openHelp());
@@ -2045,6 +2093,75 @@ group("interface terminal (Screen)", () => {
     }
     t.eq(new Set(names).size, names.length, "noms de commandes uniques");
     t.ok(COMMANDS.every((c) => typeof c.desc === "string" && c.desc.length > 0), "chaque commande a une description");
+  });
+});
+
+// =====================================================================
+// 5b. Copie (/copy) : réponses entières et lignes conservées
+// =====================================================================
+group("copie (/copy)", () => {
+  test("copyPayload copie la réponse complète, la n-ième ou toute la conversation", (t) => {
+    const msgs = [
+      { role: "system", text: "Aura • effort high" },
+      { role: "user", text: "Première question\nsur deux lignes" },
+      { role: "assistant", text: "Réponse partielle", full: "Réponse complète\navec deux lignes" },
+      { role: "tool", name: "read_file", output: "ok\nfin" },
+      { role: "assistant", text: "Deuxième réponse", full: "Deuxième réponse\nligne 2" },
+    ];
+    const p1 = copyPayload(msgs, "");
+    t.eq(p1.kind, "reply");
+    t.eq(p1.text, "Deuxième réponse\nligne 2", "dernière réponse copiée en entier avec ses lignes");
+    const p2 = copyPayload(msgs, "2");
+    t.eq(p2.text, "Réponse complète\navec deux lignes", "réponse n°2 : texte complet (full), pas le texte partiel");
+    t.eq(copyPayload(msgs, "3"), null, "réponse inexistante : rien à copier");
+    t.eq(copyPayload([], ""), null);
+    t.eq(copyPayload([{ role: "assistant", text: "   ", full: "  " }], "1"), null, "réponse vide ignorée");
+    t.eq(fullMessageText({ text: "partiel", full: "complet" }), "complet");
+    t.eq(fullMessageText({ text: "simple" }), "simple");
+    const pAll = copyPayload(msgs, "all");
+    t.eq(pAll.kind, "all");
+    t.includes(pAll.text, "Toi : Première question\nsur deux lignes", "message utilisateur avec ses lignes");
+    t.includes(pAll.text, "Aura : Réponse complète\navec deux lignes", "réponse complète avec ses lignes");
+    t.includes(pAll.text, "sur deux lignes\n\nAura :", "ligne vide entre deux messages");
+    t.includes(pAll.text, "⚙ read_file : ok\nfin", "sortie d'outil avec ses lignes");
+    t.ok(!pAll.text.includes("Aura • effort high"), "messages système exclus de la copie globale");
+    t.eq(copyPayload(msgs, " TOUT ").kind, "all", "alias tout accepté");
+    t.eq(copyPayload([{ role: "system", text: "x" }], "all"), null, "aucun message utile : rien");
+    t.includes(exportTxt(msgs), "Aura : Réponse complète\navec deux lignes", "exportTxt prend aussi la réponse complète");
+    t.includes(COMMANDS.find((c) => c.name === "/copy").desc, "all", "description /copy mise à jour");
+  });
+
+  test("clipboardFormat, clipboardPlan et copyToClipboard gardent les sauts de ligne", (t) => {
+    const text = "Ligne 1\n\nLigne 2\r\nLigne 3\rFin";
+    t.eq(clipboardFormat(text, "linux"), "Ligne 1\n\nLigne 2\nLigne 3\nFin", "Linux : fins de ligne normalisées");
+    t.eq(clipboardFormat(text, "darwin"), "Ligne 1\n\nLigne 2\nLigne 3\nFin");
+    t.eq(clipboardFormat(text, "win32"), "Ligne 1\r\n\r\nLigne 2\r\nLigne 3\r\nFin", "Windows : CRLF pour garder les sauts de ligne");
+    const lin = clipboardPlan("a\nb", "linux");
+    t.eq(lin.cmd, "xclip");
+    t.deepEq(lin.args, ["-selection", "clipboard"]);
+    t.eq(lin.input, "a\nb", "xclip reçoit les nouvelles lignes");
+    const mac = clipboardPlan("a\nb", "darwin");
+    t.eq(mac.cmd, "pbcopy");
+    t.eq(mac.input, "a\nb");
+    const win = clipboardPlan("Café\nligne 2", "win32");
+    t.eq(win.cmd, "powershell.exe");
+    t.ok(win.args.includes("-Command"));
+    t.includes(win.args.join(" "), "Set-Clipboard");
+    t.eq(win.input, Buffer.from("Café\r\nligne 2", "utf8").toString("base64"), "Windows : texte Unicode en base64 (accents et CRLF gardés)");
+    let ran = null;
+    const planned = copyToClipboard("Un\nDeux", { platform: "linux", execSync: (cmd, opts) => { ran = { cmd, opts }; return Buffer.from(""); } });
+    t.eq(ran.cmd, "xclip");
+    t.eq(ran.opts.input, "Un\nDeux", "les sauts de ligne sont transmis à la copie");
+    t.eq(planned.cmd, "xclip");
+    let winRun = null;
+    copyToClipboard("Été\nligne", { platform: "win32", execFileSync: (cmd, args, opts) => { winRun = { cmd, args, opts }; return Buffer.from(""); } });
+    t.eq(winRun.cmd, "powershell.exe");
+    t.eq(Buffer.from(winRun.opts.input, "base64").toString("utf8"), "Été\r\nligne", "Windows : accents et lignes transmis à PowerShell");
+    let fb = null;
+    const fallback = copyToClipboard("A\nB", { platform: "win32", execFileSync: () => { throw new Error("powershell absent"); }, execSync: (cmd, opts) => { fb = { cmd, opts }; return Buffer.from(""); } });
+    t.eq(fallback.cmd, "clip", "repli sur clip.exe");
+    t.eq(fb.cmd, "clip");
+    t.eq(fb.opts.input, "A\r\nB", "repli clip : ligne conservée en CRLF");
   });
 });
 

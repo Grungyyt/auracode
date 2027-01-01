@@ -484,15 +484,11 @@ async function runTUI(state, updateAvailable, opts = {}) {
           return;
         }
         case "copy": {
-          const n = Math.max(1, parseInt(arg, 10) || 1);
-          const lasts = screen.messages.filter((m) => m.role === "assistant" && (m.text || "").trim());
-          const last = lasts[lasts.length - n];
-          if (!last) { screen.sys("Rien à copier."); return; }
+          const payload = copyPayload(screen.messages, arg);
+          if (!payload) { screen.sys("Rien à copier."); return; }
           try {
-            if (process.platform === "win32") execSync("clip", { input: last.text });
-            else if (process.platform === "darwin") execSync("pbcopy", { input: last.text });
-            else execSync("xclip -selection clipboard", { input: last.text });
-            screen.sys("Réponse copiée.");
+            copyToClipboard(payload.text);
+            screen.sys(payload.kind === "all" ? "Conversation copiée (texte entier)." : "Réponse copiée.");
           } catch (e) { screen.sys("Copie impossible : " + e.message); }
           return;
         }
