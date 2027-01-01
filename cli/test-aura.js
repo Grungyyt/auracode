@@ -70,6 +70,7 @@ const EXPORTS = [
   "notifClean", "extractQuestion", "replyAsksQuestion", "notifTerminalSeq", "notifCommand", "sendNotification", "notifyTaskDone", "notifyTurnEnd", "notifyQuestion",
   "Screen", "COMMANDS", "handleBusyCommand", "CONFIG_FILE",
   "findClickTargets", "wrapLines", "openPath", "underlineSpans",
+  "newYear2027Party", "NEW_YEAR_2027_TITLE", "fireworksTitleCells",
   "webSearch", "webReadUrl", "webFetchPage", "webParseDdgLite", "webParseBing", "webCleanResultUrl", "webHtmlToText", "webNormUrl",
 ];
 function loadApp(opts = {}) {
@@ -100,6 +101,7 @@ const {
   notifClean, extractQuestion, replyAsksQuestion, notifTerminalSeq, notifCommand, sendNotification, notifyTaskDone, notifyTurnEnd, notifyQuestion,
   Screen, COMMANDS, handleBusyCommand, CONFIG_FILE,
   findClickTargets, wrapLines, openPath, underlineSpans,
+  newYear2027Party, NEW_YEAR_2027_TITLE, fireworksTitleCells,
   webSearch, webReadUrl, webFetchPage, webParseDdgLite, webParseBing, webCleanResultUrl, webHtmlToText, webNormUrl,
 } = app;
 
@@ -373,6 +375,28 @@ group("prompts, identité et AutoAI", () => {
     t.eq(wantsAction("Ouvre le lien https://example.com"), true);
     t.eq(wantsAction("Comment chercher sur internet ?"), false);
     t.eq(wantsAction(""), false);
+  });
+
+  test("feux d'artifice du Nouvel An 2027", (t) => {
+    t.includes(NEW_YEAR_2027_TITLE, "2027");
+    t.eq(newYear2027Party(new Date(2026, 11, 30, 23, 59, 59).getTime()), false, "avant la fête");
+    t.eq(newYear2027Party(new Date(2026, 11, 31, 0, 0, 0).getTime()), true, "réveillon");
+    t.eq(newYear2027Party(new Date(2027, 0, 1, 12, 0, 0).getTime()), true, "jour de l'an");
+    t.eq(newYear2027Party(new Date(2027, 0, 1).getTime()), true, "objet Date accepté");
+    t.eq(newYear2027Party(new Date(2027, 0, 7, 23, 59, 59).getTime()), true, "fin de fenêtre");
+    t.eq(newYear2027Party(new Date(2027, 0, 8, 0, 0, 0).getTime()), false, "après la fenêtre");
+    t.eq(newYear2027Party(new Date(2027, 5, 15).getTime()), false, "milieu d'année");
+    t.eq(newYear2027Party("pas une date"), false, "date invalide");
+    const cells = fireworksTitleCells(NEW_YEAR_2027_TITLE);
+    t.eq(cells.width, 24, "largeur visible du titre");
+    t.eq(cells.cells.filter((c) => c.s === "🎆").length, 2, "emojis entiers");
+    t.ok(cells.cells.every((c) => !/[\uD800-\uDFFF]/.test(c.s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ""))), "aucune demi-paire isolée");
+    const small = fireworksTitleCells("🎆ab");
+    t.eq(small.width, 4, "emoji large compté 2 colonnes");
+    t.eq(small.cells[0].s, "🎆", "emoji non coupé");
+    const mainSrc = readSrc("main.js");
+    t.includes(mainSrc, "newYear2027Party()");
+    t.includes(mainSrc, "NEW_YEAR_2027_TITLE");
   });
 
   test("serializeTool et extractTool font l'aller-retour", (t) => {

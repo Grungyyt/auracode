@@ -2168,9 +2168,12 @@ async function main() {
   }
 
   const updateAvailable = await splash();
-  if (aura13Party()) {
-    console.log("🎆 Aura 1.3 est sortie ! Célébration... (touche pour passer)");
-    await runFireworks(null, 7, "🎆 Aura 1.3 est là ! 🎆");
+  const party = newYear2027Party() && process.stdout.isTTY
+    ? { msg: "🎆 Bonne année 2027 ! (touche pour passer)", title: NEW_YEAR_2027_TITLE }
+    : aura13Party() ? { msg: "🎆 Aura 1.3 est sortie ! Célébration... (touche pour passer)", title: "🎆 Aura 1.3 est là ! 🎆" } : null;
+  if (party) {
+    console.log(party.msg);
+    await runFireworks(null, 7, party.title);
   }
   let key = getKey();
   if (!key) {

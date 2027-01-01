@@ -42,6 +42,10 @@ Dans l'interface : `/new` `/effort` `/quota` `/image` `/copy` `/export` `/theme`
 
 Aura peut chercher sur internet et lire des pages web. Demande par exemple « cherche sur internet … » ou « lis cette page : https://… ». Deux outils sont utilisés : `web_search` (titre, lien et extrait des résultats) et `fetch_url` (texte de la page, 8 000 caractères maximum). Sans clé, la recherche passe par DuckDuckGo Lite puis Bing ; pour une recherche plus fiable, tu peux définir la variable d'environnement `BRAVE_API_KEY` (clé de l'API Brave Search). Les liens vers le réseau local (localhost, adresses privées) sont refusés.
 
+## Nouvel An 2027
+
+Du 31 décembre 2026 au 7 janvier 2027, AuraCode affiche des feux d'artifice au lancement pour souhaiter une bonne année 2027. Une touche passe l'animation.
+
 ## Conversations sauvegardées
 
 Les conversations sont enregistrées sur ton PC dans `~/.auracode/conversations.json`. Quand tu relances `auracode` dans le même dossier, Aura reprend la dernière conversation avec ses messages. `/sessions` (ou `/conv`, ou Ctrl+O) ouvre la liste des conversations : choisis avec ↑↓, tape un mot pour filtrer, puis Entrée ouvre la conversation ou en crée une nouvelle. `/sessions panel` affiche le panneau latéral (Alt+n pour changer). `/resume [n]` reprend directement la n-ième conversation. `/new` démarre une conversation vide et `/clear` efface l'écran et la mémoire locale de la conversation affichée. Les 40 dernières conversations sont conservées.

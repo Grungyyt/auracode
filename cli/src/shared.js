@@ -690,6 +690,17 @@ const aura13Countdown = () => {
   const ss = String(s % 60).padStart(2, "0");
   return `${d}j ${hh}:${mm}:${ss}`;
 };
+// Feux d'artifice du Nouvel An 2027 : du 31 décembre 2026 au 7 janvier 2027 (heure locale).
+const NEW_YEAR_2027_TITLE = "🎆 Bonne année 2027 ! 🎆";
+const newYear2027Party = (now = Date.now()) => {
+  try {
+    const t = now instanceof Date ? now.getTime() : Number(now);
+    if (!Number.isFinite(t)) return false;
+    const start = new Date(2026, 11, 31, 0, 0, 0, 0).getTime();
+    const end = new Date(2027, 0, 8, 0, 0, 0, 0).getTime();
+    return t >= start && t < end;
+  } catch { return false; }
+};
 // ID unique de build : hash court du fichier exécuté (marche en mode script comme .exe,
 // sans maintenance manuelle). Chaque mise à jour a donc son identifiant vérifiable.
 let BUILD_ID = null;

@@ -70,6 +70,23 @@ const explodeRocket = (r, cols, chs) => {
   }
   return sparks;
 };
+// Largeur d'affichage d'un caractère (emoji/CJK = 2 colonnes, marques combinantes = 0).
+const charDisplayWidth = (ch) => {
+  const cp = ch.codePointAt(0);
+  if (cp === 0x200d || (cp >= 0x300 && cp <= 0x36f) || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
+  if ((cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f000 && cp <= 0x1faff)) return 2;
+  return 1;
+};
+// Découpe un titre en caractères entiers (jamais de demi-paire seule) pour un rendu fiable.
+const fireworksTitleCells = (title) => {
+  const cells = [];
+  for (const ch of String(title || "")) {
+    const w = charDisplayWidth(ch);
+    if (w === 0) { if (cells.length) cells[cells.length - 1].s += ch; continue; }
+    cells.push({ s: ch, w });
+  }
+  return { cells, width: cells.reduce((n, c) => n + c.w, 0) };
+};
 async function runFireworks(screen, seconds = 7, title = "🎆 Aura 1.3 est là ! 🎆") {
   if (!process.stdout.isTTY) return;
   const W = process.stdout.columns || 80, H = process.stdout.rows || 24;
@@ -118,13 +135,20 @@ async function runFireworks(screen, seconds = 7, title = "🎆 Aura 1.3 est là 
         p.x += p.vx; p.y += p.vy; p.vy += 0.05; p.life--;
         put(p.x, p.y, (p.life < 4 ? P.dim : p.col) + p.ch + P.reset);
       }
-      const ti = Math.floor(W / 2 - title.length / 2);
       const frame = Math.floor((Date.now() - t0) / 110);
-      for (let i = 0; i < title.length && ti + i < W; i++) {
-        if (ti + i < 0) continue;
+      const tc = fireworksTitleCells(title);
+      const row = grid[Math.floor(H / 2)];
+      let tx = Math.floor((W - tc.width) / 2);
+      for (let i = 0; i < tc.cells.length; i++) {
+        const c = tc.cells[i];
         // Texte RGB pastel : chaque lettre a sa teinte, qui glisse à chaque frame.
-        const col = pastelColor((i / Math.max(1, title.length)) * 360 + frame * 40);
-        grid[Math.floor(H / 2)][ti + i] = P.bold + col + title[i] + P.reset;
+        const col = pastelColor((i / Math.max(1, tc.cells.length)) * 360 + frame * 40);
+        if (c.w === 2) {
+          if (tx >= 0 && tx + 1 < W) { row[tx] = P.bold + col + c.s + P.reset; row[tx + 1] = ""; }
+        } else if (tx >= 0 && tx < W) {
+          row[tx] = P.bold + col + c.s + P.reset;
+        }
+        tx += c.w;
       }
       process.stdout.write("\x1b[H" + grid.map((row) => row.join("")).join("\n"));
       await sleep(110);
