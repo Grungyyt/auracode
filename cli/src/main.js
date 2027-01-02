@@ -7,6 +7,10 @@ async function runTUI(state, updateAvailable, opts = {}) {
     process.exit(1);
   }
   const screen = new Screen(state, updateAvailable);
+  const lockSecurity = (info) => {
+    if (!info || !screen.lockForSecurity(info)) return;
+    securityBlockLines(info).forEach((l) => screen.sys(l));
+  };
   const coworkJoinId = opts && opts.coworkJoinId ? String(opts.coworkJoinId) : "";
   const ephemeralClient = Boolean(coworkJoinId);
   // Sauvegarde locale des conversations : reprise après fermeture de l'application.
@@ -86,7 +90,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
   };
   const cwSendHistory = async (to) => {
     const c = cowork;
-    if (!c || c.role !== "host" || !c.relay) return;
+    if (!c || c.role !== "host" || !c.relay || screen.securityRequired) return;
     const chunks = coworkHistoryChunks(cwHistoryItems());
     for (const items of chunks) {
       if (!cowork || cowork !== c) break;
@@ -94,6 +98,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
     }
   };
   const cwAppendRemote = (m) => {
+    if (screen.securityRequired) return;
     const c = cowork;
     if (m.role === "assistant") {
       screen.messages.push({ role: "assistant", text: m.text, full: m.text, time: timeStr(), ts: m.ts || Date.now(), remote: true });
@@ -108,7 +113,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
   };
   const cwShowHistory = (items) => {
     const c = cowork;
-    if (!c) return;
+    if (!c || screen.securityRequired) return;
     const seen = cwMarkSeen(c);
     let added = false;
     for (const it of Array.isArray(items) ? items : []) {
@@ -142,6 +147,11 @@ async function runTUI(state, updateAvailable, opts = {}) {
 
   // Tour de conversation avec Aura, réutilisé par le chat local et par Cowork (hôte).
   const runAgentTurn = async ({ text: send, display, fromCowork = false, pushUser = true }) => {
+    if (screen.securityRequired) {
+      screen.sys(securityBlockedNotice(screen.securityRequired));
+      screen.render();
+      return;
+    }
     const host = cowork && cowork.role === "host" ? cowork : null;
     if (!fromCowork && pushUser) {
       const ts = Date.now();
@@ -204,7 +214,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
     saveConversation();
     screen.busy = false;
     screen.abort = null;
-    await screen.refreshQuota();
+    if (!screen.securityRequired) await screen.refreshQuota();
     screen.render();
     if (turnOk && !screen.cancelled && lastReply.trim() && !fromCowork) notifyTurnEnd(lastReply);
   };
@@ -214,11 +224,12 @@ async function runTUI(state, updateAvailable, opts = {}) {
     if (coworkProcessing) return;
     const c = cowork;
     if (!c || c.role !== "host" || !c.relay) return;
+    if (screen.securityRequired) return;
     if (screen.busy || screen.modal || screen.confirmState || screen.stopped) return;
     if (Date.now() >= c.expiresAt) { coworkPending.length = 0; return; }
     coworkProcessing = true;
     try {
-      while (coworkPending.length && cowork === c && c.role === "host" && !screen.busy && !screen.modal && !screen.confirmState && !screen.stopped && Date.now() < c.expiresAt) {
+      while (coworkPending.length && cowork === c && c.role === "host" && !screen.busy && !screen.modal && !screen.confirmState && !screen.stopped && !screen.securityRequired && Date.now() < c.expiresAt) {
         const item = coworkPending.shift();
         const ts = Number(item.ts) || Date.now();
         const msg = { role: "user", text: item.text, author: item.name || "Invité", remote: true, time: timeStr(), ts, coworkId: c.id };
@@ -290,7 +301,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
       onMessage: (msg) => {
         if (!cowork || cowork.relay !== relay) return;
         if (msg.kind === "join") cwSendHistory(msg.from);
-        else if (msg.kind === "chat" && msg.role === "user") {
+        else if (msg.kind === "chat" && msg.role === "user" && !screen.securityRequired) {
           const key = cwKey("user", msg.name, msg.ts, msg.text);
           if (cwMarkSeen(cowork).has(key)) return;
           cwMarkSeen(cowork).add(key);
@@ -814,7 +825,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
           const lines = String(anim.result || "").split("\n").map((l) => l.trim()).filter(Boolean);
           if (!lines.length) lines.push("Vérification impossible (réseau ?). Réessaie /update.");
           const info = resultInfo || { status: "error" };
-          if (info.status === "updated" || info.status === "uptodate") {
+          if (info.status === "updated" || (info.status === "uptodate" && !screen.securityRequired)) {
             screen.updateAvailable = null;
             if (info.status === "updated") {
               try { notifyTaskDone("Mis à jour vers " + (info.version || "la dernière version") + "."); } catch { /* ignore */ }
@@ -828,6 +839,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
             return;
           }
           lines.forEach((l) => screen.sys(l));
+          if (screen.securityRequired) screen.sys(securityLockMessage(screen.securityRequired));
           screen.render();
           return;
         }
@@ -2358,6 +2370,11 @@ async function runTUI(state, updateAvailable, opts = {}) {
   // Tout retour de onLine (chat, commande slash, erreur, abandon) relance le pompage.
   const handleLine = screen.onLine;
   screen.onLine = async (line) => {
+    if (screen.securityRequired && !securityCommandAllowed(line)) {
+      screen.sys(securityBlockedNotice(screen.securityRequired));
+      screen.render();
+      return;
+    }
     try {
       await handleLine(line);
     } catch (e) {
@@ -2380,6 +2397,14 @@ async function runTUI(state, updateAvailable, opts = {}) {
     } catch { /* silencieux */ }
   }, 30 * 60 * 1000);
   if (updTimer.unref) updTimer.unref();
+  // Contrôle de sécurité toutes les 5 min : bloque Aura dès qu'une mise à jour obligatoire sort.
+  const secTimer = setInterval(async () => {
+    try {
+      const sec = await checkSecurityUpdate();
+      if (sec) lockSecurity(sec);
+    } catch { /* silencieux */ }
+  }, 5 * 60 * 1000);
+  if (secTimer.unref) secTimer.unref();
   const cwPumpTimer = setInterval(() => { if (cowork && cowork.role === "host" && coworkPending.length) cwPump(); }, 250);
   if (cwPumpTimer.unref) cwPumpTimer.unref();
   screen.sys(`${AURA_NAME} • effort ${state.effort} • dossier ${process.cwd()}`);
@@ -2393,8 +2418,30 @@ async function runTUI(state, updateAvailable, opts = {}) {
   if (coworkJoinId) coworkJoin(coworkJoinId, { name: (opts && opts.coworkJoinName) || "PC 2" });
   await screen.loop();
   clearInterval(updTimer);
+  clearInterval(secTimer);
   clearInterval(cwPumpTimer);
   await coworkStop(false);
+}
+
+// Bloque Aura quand une mise à jour de sécurité est obligatoire.
+// En terminal interactif, tente l'installation automatique ; sinon indique quoi faire.
+async function enforceSecurityUpdate(info) {
+  const lines = securityBlockLines(info);
+  lines.forEach((l) => console.log(l));
+  if (process.stdout.isTTY && process.stdin.isTTY) {
+    console.log("\nInstallation automatique de la mise à jour de sécurité...");
+    let result = null;
+    try {
+      await selfUpdate(false, { onResult: (r) => { result = r; } });
+    } catch (e) {
+      console.log("Échec : " + (e && e.message ? e.message : e));
+    }
+    if (result && result.status === "updated") return true;
+    console.log("");
+    lines.forEach((l) => console.log(l));
+  }
+  process.exitCode = 1;
+  return false;
 }
 
 // Authentification : AutoAI (produit de VTH AI) via sa clé de service intégrée.
@@ -2424,6 +2471,15 @@ async function main() {
     if (!ci.valid) { console.log("Lien Cowork invalide."); process.exitCode = 1; return; }
     if (ci.expired) { console.log("Ce lien Cowork a expiré (15 minutes maximum). Demande un nouveau lien /cowork."); process.exitCode = 1; return; }
   }
+  // Mise à jour de sécurité : update et uninstall restent toujours accessibles.
+  const bypassSecurity = args[0] === "update" || args[0] === "uninstall";
+  const securityP = bypassSecurity ? Promise.resolve(null) : checkSecurityUpdate();
+  const requireSecurity = async () => {
+    const sec = await securityP;
+    if (!sec) return true;
+    await enforceSecurityUpdate(sec);
+    return false;
+  };
   purgeStoredSecrets();
   let model = AUTOAI_DEFAULT_MODEL, effort = "high", lang = "fr";
   try {
@@ -2445,6 +2501,7 @@ async function main() {
   });
 
   if (args[0] === "login") {
+    if (!(await requireSecurity())) return;
     console.log(`${AUTOAI_PRODUCT} (produit de ${AUTOAI_VENDOR}) : ${API}`);
     const envKey = String(process.env.AUTOAI_API_KEY || "").trim();
     console.log("Clé : " + (envKey ? "AUTOAI_API_KEY (environnement)" : "clé de service intégrée"));
@@ -2455,6 +2512,7 @@ async function main() {
     return;
   }
   if (args[0] === "logout") {
+    if (!(await requireSecurity())) return;
     console.log(`${AUTOAI_PRODUCT} utilise une clé de service intégrée : aucune session à déconnecter.`);
     console.log("Pour changer de clé : définis AUTOAI_API_KEY dans ton environnement puis relance auracode.");
     return;
@@ -2464,10 +2522,12 @@ async function main() {
     return;
   }
   if (args[0] === "setup") {
+    if (!(await requireSecurity())) return;
     await cmdSetup();
     return;
   }
   if (args[0] === "new") {
+    if (!(await requireSecurity())) return;
     const key = getKey();
     if (!key) { console.log("Clé AutoAI absente. Définis AUTOAI_API_KEY puis relance."); return; }
     const id = await newSession(key, model);
@@ -2481,6 +2541,7 @@ async function main() {
   const first = args[0];
   if (first && !["login", "logout", "new", "setup", "update"].includes(first) && !first.startsWith("-")) {
     // Mode one-shot : auracode "ma question" → réponse directe, sans interface.
+    if (!(await requireSecurity())) return;
     const q = args.join(" ");
     let key = getKey();
     if (!key) { console.log("Clé AutoAI absente. Définis AUTOAI_API_KEY puis relance."); return; }
@@ -2507,8 +2568,11 @@ async function main() {
   }
 
   let updateAvailable = null;
+  if (coworkJoinId && !(await requireSecurity())) return;
   if (!coworkJoinId) {
-    updateAvailable = await splash();
+    const sp = await splash(securityP);
+    updateAvailable = sp.latest;
+    if (sp.security) { await enforceSecurityUpdate(sp.security); return; }
     const party = newYear2027Party() && process.stdout.isTTY
       ? { msg: "🎆 Bonne année 2027 ! (touche pour passer)", title: NEW_YEAR_2027_TITLE }
       : aura13Party() ? { msg: "🎆 Aura 1.3 est sortie ! Célébration... (touche pour passer)", title: "🎆 Aura 1.3 est là ! 🎆" } : null;

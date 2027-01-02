@@ -114,6 +114,79 @@ async function checkUpdate() {
   } catch { return undefined; }
 }
 
+// ---------- Mises à jour de sécurité obligatoires ----------
+// security.json (racine du dépôt) publie la version minimale obligatoire.
+const SECURITY_URL = "https://raw.githubusercontent.com/Grungyyt/auracode/main/security.json";
+const SECURITY_CACHE_FILE = path.join(HOME, "security-policy.json");
+
+// Normalise une politique de sécurité : { minVersion, message } ou null si invalide.
+function normalizeSecurityPolicy(policy) {
+  if (!policy || typeof policy !== "object" || Array.isArray(policy)) return null;
+  const min = String(policy.minVersion || "").trim();
+  if (!/^\d+(\.\d+)+$/.test(min)) return null;
+  const message = typeof policy.message === "string" && policy.message.trim()
+    ? policy.message.trim()
+    : "Mise à jour de sécurité obligatoire.";
+  return { minVersion: min, message };
+}
+
+// Vérifie une politique de sécurité locale : retourne { version, message } si la
+// version installée est plus ancienne que minVersion, sinon null.
+function securityRequirement(policy, currentVersion = PKG.version) {
+  const p = normalizeSecurityPolicy(policy);
+  if (!p) return null;
+  if (cmpVer(p.minVersion, currentVersion) <= 0) return null;
+  return { version: p.minVersion, message: p.message };
+}
+
+// Dernière politique connue, gardée sur le PC pour bloquer même hors ligne.
+const cachedSecurityPolicy = () => normalizeSecurityPolicy(loadJson(SECURITY_CACHE_FILE, null));
+const cacheSecurityPolicy = (policy) => {
+  const p = normalizeSecurityPolicy(policy);
+  if (!p) return;
+  try { saveJson(SECURITY_CACHE_FILE, p); } catch { /* ignore */ }
+};
+
+// Retourne { version, message } si Aura est bloquée tant qu'une mise à jour de
+// sécurité n'est pas installée, null si aucune n'est requise, undefined si la
+// vérification est impossible et qu'aucune politique connue n'existe.
+async function checkSecurityUpdate(currentVersion = PKG.version) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 4000);
+  let policy = null;
+  try {
+    const r = await fetch(SECURITY_URL + "?t=" + Date.now(), {
+      signal: ctrl.signal,
+      headers: { "User-Agent": "auracode", "Cache-Control": "no-cache" },
+    });
+    if (r.ok) policy = normalizeSecurityPolicy(await r.json());
+  } catch { /* hors ligne ou réponse invalide */ }
+  finally { clearTimeout(t); }
+  if (policy) {
+    cacheSecurityPolicy(policy);
+    return securityRequirement(policy, currentVersion);
+  }
+  // Vérification impossible : appliquer la dernière politique connue.
+  const cached = cachedSecurityPolicy();
+  if (cached) return securityRequirement(cached, currentVersion);
+  return undefined;
+}
+
+// Lignes affichées quand Aura est bloquée par une mise à jour de sécurité.
+function securityBlockLines(info) {
+  const v = info && info.version ? " " + info.version : "";
+  return [
+    `⛔ Mise à jour de sécurité obligatoire : AuraCode${v} doit être installé.`,
+    (info && info.message) || "Aura n'est plus utilisable tant que la mise à jour de sécurité n'est pas installée.",
+    "Lance « auracode update » (ou tape /update dans l'interface) pour installer la mise à jour, puis relance AuraCode.",
+  ];
+}
+const securityLockMessage = (info) => securityBlockLines(info).join("\n");
+// Dans l'interface verrouillée, seules /update et la sortie restent possibles.
+const SECURITY_ALLOWED_COMMAND = /^\/(update|exit|quit|q)(\s|$)/i;
+const securityCommandAllowed = (line) => SECURITY_ALLOWED_COMMAND.test(String(line || "").trim());
+const securityBlockedNotice = (info) => "Mise à jour de sécurité obligatoire : tape /update pour installer AuraCode " + ((info && info.version) || "") + ".";
+
 // Mise à jour : mode .exe via releases GitHub, mode script via fichiers du repo.
 // opts.onStage(étape) permet d'animer une barre de progression ; opts.deferRestart
 // laisse l'appelant relancer après l'animation (utilisé par /update).

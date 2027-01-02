@@ -63,7 +63,7 @@ const EXPORTS = [
   "skillsFind", "skillsIsActive", "skillsActivate", "activeSkillsPrompt", "skillsInstall", "skillsImportFile", "openUrl",
   "parseSkillArgs", "handleSkillsCommand",
   "denyHit", "DENY_MSG", "formatAdminStats", "sandboxSpawnArgs", "unavailableText", "auraFile",
-  "checkUpdate", "selfUpdate", "localChatLoad", "localChatSave", "localChatClear", "TOOLS",
+  "checkUpdate", "selfUpdate", "checkSecurityUpdate", "securityRequirement", "securityBlockLines", "securityLockMessage", "securityCommandAllowed", "securityBlockedNotice", "localChatLoad", "localChatSave", "localChatClear", "TOOLS",
   "getSessionId", "setSessionId", "localSessions", "localConversationLoad", "localConversationSave", "localConversationClear", "localConversationDelete", "CONVERSATIONS_FILE",
   "cmpVer", "stripAnsi", "wrapText", "wrapRows", "mdInline", "truncVis", "vbar", "calcExpr", "parseDur",
   "exportTxt", "exportHtml", "findMatches", "fmtSize", "loadJson", "saveJson",
@@ -98,7 +98,7 @@ const {
   skillsFind, skillsIsActive, skillsActivate, activeSkillsPrompt, skillsInstall, skillsImportFile, openUrl,
   parseSkillArgs, handleSkillsCommand,
   denyHit, DENY_MSG, formatAdminStats, sandboxSpawnArgs, unavailableText, auraFile,
-  checkUpdate, selfUpdate, localChatLoad, localChatSave, localChatClear, TOOLS,
+  checkUpdate, selfUpdate, checkSecurityUpdate, securityRequirement, securityBlockLines, securityLockMessage, securityCommandAllowed, securityBlockedNotice, localChatLoad, localChatSave, localChatClear, TOOLS,
   getSessionId, setSessionId, localSessions, localConversationLoad, localConversationSave, localConversationClear, localConversationDelete, CONVERSATIONS_FILE,
   cmpVer, stripAnsi, wrapText, wrapRows, mdInline, truncVis, vbar, calcExpr, parseDur,
   exportTxt, exportHtml, findMatches, fmtSize, loadJson, saveJson,
@@ -749,6 +749,102 @@ group("mise à jour (checkUpdate / selfUpdate)", () => {
       return undefined;
     });
     t.eq(await checkUpdate(), undefined);
+  });
+
+  const securityUrl = rawBase + "/security.json";
+
+  test("mise à jour de sécurité : security.json bloque les anciennes versions", async (t) => {
+    const policy = { minVersion: "27.2.1.0.4", message: "Faille critique corrigée." };
+    const reqOld = securityRequirement(policy, "27.2.0.0.4");
+    t.eq(reqOld.version, "27.2.1.0.4");
+    t.eq(reqOld.message, "Faille critique corrigée.");
+    t.eq(securityRequirement(policy, "27.2.1.0.4"), null, "même version : pas de blocage");
+    t.eq(securityRequirement(policy, "27.3.0.0.1"), null, "version plus récente : pas de blocage");
+    t.eq(securityRequirement({}, "0.0.0.1"), null, "politique sans version ignorée");
+    t.eq(securityRequirement({ minVersion: "valeur invalide" }, "0.0.0.1"), null, "politique invalide ignorée");
+    t.eq(securityRequirement(null, "0.0.0.1"), null);
+    t.eq(securityRequirement({ minVersion: "27.2.1.0.4" }, "27.2.0.0.4").message, "Mise à jour de sécurité obligatoire.");
+    const file = JSON.parse(fs.readFileSync(path.join(REPO, "security.json"), "utf8"));
+    t.ok(cmpVer(pkg.version, String(file.minVersion || "")) >= 0, "version publiée >= version minimale de security.json");
+    t.ok(cmpVer(String(file.minVersion || ""), "27.2.1.0.4") >= 0, "security.json exige au moins la première version de sécurité 27.2.1.0.4");
+    t.eq(securityRequirement(file, pkg.version), null, "cette version satisfait security.json");
+    t.includes(securityBlockLines(reqOld).join("\n"), "27.2.1.0.4");
+    t.includes(securityBlockLines(reqOld).join("\n"), "auracode update");
+    t.includes(securityLockMessage(reqOld), "Faille critique corrigée");
+    const cacheFile = path.join(HOME, "security-policy.json");
+    try { fs.unlinkSync(cacheFile); } catch { /* ignore */ }
+    t.mockFetch(() => jsonResponse({ message: "erreur" }, 500));
+    t.eq(await checkSecurityUpdate("0.0.0.1"), undefined, "HTTP 500 sans cache : vérification impossible");
+    t.mockFetch(() => { throw new Error("hors ligne"); });
+    t.eq(await checkSecurityUpdate("0.0.0.1"), undefined, "hors ligne sans cache : pas de blocage");
+    t.mockFetch(() => textResponse("pas du json"));
+    t.eq(await checkSecurityUpdate("0.0.0.1"), undefined, "réponse invalide sans cache : vérification impossible");
+    const mock = t.mockFetch((url) => {
+      if (url.startsWith(securityUrl + "?t=")) return jsonResponse(policy);
+      return undefined;
+    });
+    const old = await checkSecurityUpdate("27.2.0.0.4");
+    t.eq(old.version, "27.2.1.0.4", "ancienne version bloquée");
+    t.ok(mock.calls[0].url.startsWith(securityUrl + "?t="), "cache-buster sur security.json");
+    t.eq(mock.calls[0].headers["Cache-Control"], "no-cache");
+    t.eq(await checkSecurityUpdate("27.2.1.0.4"), null, "version de sécurité : autorisée");
+    t.eq(await checkSecurityUpdate(pkg.version), null, "cette version n'est pas bloquée");
+    const cached = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+    t.eq(cached.minVersion, "27.2.1.0.4", "dernière politique mise en cache");
+    t.mockFetch(() => { throw new Error("hors ligne"); });
+    const offlineOld = await checkSecurityUpdate("27.2.0.0.4");
+    t.eq(offlineOld && offlineOld.version, "27.2.1.0.4", "hors ligne : le cache bloque l'ancienne version");
+    t.eq(await checkSecurityUpdate(pkg.version), null, "hors ligne : version à jour non bloquée");
+    t.mockFetch(() => jsonResponse({ message: "erreur" }, 500));
+    t.eq((await checkSecurityUpdate("27.2.0.0.4")).version, "27.2.1.0.4", "HTTP 500 : le cache continue de bloquer");
+    try { fs.unlinkSync(cacheFile); } catch { /* ignore */ }
+  });
+
+  test("Screen.lockForSecurity bloque Aura sauf /update et /exit", async (t) => {
+    t.ok(securityCommandAllowed("/update"), "/update autorisé");
+    t.ok(securityCommandAllowed(" /exit "), "/exit autorisé");
+    t.ok(securityCommandAllowed("/quit"), "/quit autorisé");
+    t.ok(!securityCommandAllowed("/help"), "/help bloqué");
+    t.ok(!securityCommandAllowed("bonjour"), "message bloqué");
+    t.includes(securityBlockedNotice({ version: "27.2.1.0.4" }), "AuraCode 27.2.1.0.4");
+    const s = makeScreen(t, { cols: 100, rows: 24 });
+    const lines = [];
+    s.onLine = (line) => lines.push(line);
+    s.queue = ["message en attente"];
+    const ctrl = new AbortController();
+    s.busy = true;
+    s.cancelled = false;
+    s.abort = ctrl;
+    await t.captureStdout(() => {
+      t.eq(s.lockForSecurity({ version: "27.2.1.0.4", message: "Faille critique corrigée." }), true);
+    });
+    t.eq(s.securityRequired.version, "27.2.1.0.4");
+    t.eq(s.queue.length, 0, "file d'attente vidée");
+    t.eq(ctrl.signal.aborted, true, "réponse en cours annulée");
+    t.eq(s.cancelled, true);
+    s.busy = false;
+    await t.captureStdout(() => {
+      t.eq(s.lockForSecurity({ version: "27.2.1.0.4" }), false, "même version : pas de doublon");
+      s.input = "bonjour"; s.cursor = 7; s.submit();
+      s.input = "/help"; s.cursor = 5; s.submit();
+      s.input = "/bash echo oui"; s.cursor = 14; s.submit();
+      s.input = "!"; s.cursor = 1; s.submit();
+    });
+    t.eq(lines.length, 0, "chat et commandes bloqués");
+    t.ok(s.messages.some((m) => m.role === "system" && m.text.includes("sécurité obligatoire")), "message de blocage affiché");
+    const out = plain(await t.captureStdout(() => s.render()));
+    t.includes(out, "MAJ sécurité 27.2.1.0.4");
+    t.includes(out, "Tape /update");
+    await t.captureStdout(() => {
+      s.input = "/update"; s.cursor = 7; s.submit();
+      s.input = "/exit"; s.cursor = 5; s.submit();
+    });
+    t.deepEq(lines, ["/update", "/exit"], "/update et /exit restent possibles");
+    await t.captureStdout(() => {
+      t.eq(s.lockForSecurity({ version: "27.2.2.0.4" }), true, "version plus récente : verrou renforcé");
+    });
+    t.eq(s.securityRequired.version, "27.2.2.0.4");
+    t.eq(s.lockForSecurity({ version: "" }), false, "version vide ignorée");
   });
 
   const fakeInstall = (t) => {

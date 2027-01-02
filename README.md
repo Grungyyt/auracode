@@ -28,6 +28,10 @@ auracode update
 
 Dans l'interface, `/update` affiche une barre de progression animée pendant au moins 3 secondes, met à jour AuraCode puis le relance automatiquement.
 
+### Mises à jour de sécurité obligatoires
+
+Le fichier `security.json` du dépôt indique la version minimale obligatoire (`minVersion`). Quand une mise à jour de sécurité sort (par exemple la première : **27.2.1.0.4**) et que ta version est plus ancienne, **Aura n'est plus utilisable** : le chat et les commandes sont bloqués. En ligne de commande, seuls `auracode update`, `auracode uninstall`, `--help` et `--version` fonctionnent encore ; dans l'interface, seuls `/update` et `/exit` (ou `Ctrl+C`) fonctionnent. En terminal interactif, AuraCode tente la mise à jour automatique au démarrage ; sinon, lance `auracode update` puis relance AuraCode. Pendant une session, la sécurité est revérifiée toutes les 5 minutes. La dernière politique de sécurité connue est gardée sur le PC : sans réseau, si elle exige une version plus récente, Aura reste bloquée ; sinon Aura reste utilisable. Les versions antérieures à **27.2.1.0.4** ne contiennent pas ce contrôle : la première version protégée est 27.2.1.0.4, et chaque nouvelle mise à jour de sécurité bloque ensuite les versions plus anciennes.
+
 ## Utilisation
 
 ```powershell

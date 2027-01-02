@@ -169,12 +169,13 @@ const TIPS = [
   "Astuce : /export html sauve la conversation",
 ];
 
-async function splash() {
-  // Écran de lancement plein écran : logo centré + vérification auto des mises à jour.
-  // Retourne : version dispo (string), null (à jour), undefined (hors ligne).
+async function splash(securityPromise = checkSecurityUpdate()) {
+  // Écran de lancement plein écran : logo centré + vérifications auto (mise à jour, sécurité).
+  // Retourne { latest, security } : dernière version dispo et éventuel blocage de sécurité.
   if (!process.stdout.isTTY) {
     console.log(`AuraCode v${PKG.version}`);
-    return checkUpdate();
+    const [latest, security] = await Promise.all([checkUpdate(), Promise.resolve(securityPromise).catch(() => undefined)]);
+    return { latest, security };
   }
   const W = process.stdout.columns || 80;
   const H = process.stdout.rows || 24;
@@ -221,23 +222,25 @@ async function splash() {
   });
   const cloudOk = await healthP;
   setStatus(cloudOk ? "✓ AutoAI prêt — produit de VTH AI" : "… AutoAI injoignable — vérifie ta connexion", cloudOk ? "mint" : "peach", 0);
-  // Phase 2 (2 s) : vérification des mises à jour.
-  let latest = undefined, done = false;
+  // Phase 2 (2 s) : vérification des mises à jour et de la sécurité.
+  let latest = undefined, security = undefined, done = false, secDone = false;
   const t1 = Date.now();
   checkUpdate().then((v) => { latest = v; done = true; });
+  Promise.resolve(securityPromise).then((v) => { security = v; secDone = true; }, () => { secDone = true; });
   await new Promise((res) => {
     const iv = setInterval(() => {
-      if (done && Date.now() - t1 >= 2000) { clearInterval(iv); res(); return; }
+      if (done && secDone && Date.now() - t1 >= 2000) { clearInterval(iv); res(); return; }
       const fi = Math.floor(Date.now() / 80) % frames.length;
-      setStatus(`${frames[fi]} Vérification des mises à jour…`, "lavender", 1);
+      setStatus(`${frames[fi]} Vérification des mises à jour et de la sécurité…`, "lavender", 1);
     }, 80);
   });
-  if (latest === undefined) setStatus("? Impossible de vérifier (hors ligne ?)", "peach", 1);
+  if (security) setStatus(`⛔ Mise à jour de sécurité ${security.version} obligatoire — installation...`, "peach", 1);
+  else if (latest === undefined) setStatus("? Impossible de vérifier (hors ligne ?)", "peach", 1);
   else if (latest) setStatus(`↓ Mise à jour ${latest} disponible — tape /update dans le chat`, "lemon", 1);
   else setStatus(`✓ À jour (v${PKG.version})`, "mint", 1);
   await sleep(900);
   process.stdout.write("\x1b[?25h");
-  return latest;
+  return { latest, security };
 }
 
 function choose(prompt, options) {
@@ -743,6 +746,7 @@ class Screen {
   constructor(state, updateAvailable) {
     this.state = state;
     this.updateAvailable = updateAvailable;
+    this.securityRequired = null;
     this.W = 80; this.H = 24;
     this.messages = [];
     this.input = "";
@@ -1745,7 +1749,9 @@ class Screen {
     let sL, sR = "";
     const br = gitBranch();
     const cwd = path.basename(process.cwd()) || process.cwd();
-    if (this.updateAvailable) {
+    if (this.securityRequired) {
+      sL = `⛔ MAJ sécurité ${this.securityRequired.version} obligatoire • /update`;
+    } else if (this.updateAvailable) {
       sL = `↓ MAJ ${this.updateAvailable} • /update`;
     } else if (this.busy && this.thinkSec !== null && this.thinkSec !== undefined) {
       sL = `✻ Réflexion… ${this.thinkSec.toFixed(0)}s${this.lastTool ? ` · ${this.lastTool}` : ""} (Échap = stop)` + (q.length ? ` • ${q.length} en file` : "");
@@ -1774,7 +1780,8 @@ class Screen {
     sR = rParts.filter(Boolean).join(" • ");
     // Indicateurs prioritaires en tête de la partie droite (la fin est tronquée si étroit).
     if (this.scroll > 0) sR = `↑ ${Math.round((this.scroll / Math.max(1, maxScroll)) * 100)}% • PgDn : bas` + (sR ? " • " + sR : "");
-    if (this.updateAvailable && !this.busy) sR = "Tape /update" + (sR ? " • " + sR : "");
+    if (this.securityRequired) sR = "Tape /update" + (sR ? " • " + sR : "");
+    else if (this.updateAvailable && !this.busy) sR = "Tape /update" + (sR ? " • " + sR : "");
     let sLine = sL;
     if (stripAnsi(sLine).length >= W) sLine = truncVis(sL, W);
     else if (sR) {
@@ -1891,6 +1898,35 @@ class Screen {
     this.onEdit();
   }
 
+  // Bloque Aura quand une mise à jour de sécurité obligatoire est disponible.
+  // Retourne true si le verrou est posé ou renforcé.
+  lockForSecurity(info) {
+    const v = info && info.version ? String(info.version).trim() : "";
+    if (!v) return false;
+    if (this.securityRequired && cmpVer(this.securityRequired.version, v) >= 0) return false;
+    this.securityRequired = {
+      version: v,
+      message: (info && info.message) || "Mise à jour de sécurité obligatoire.",
+    };
+    this.queue = [];
+    this.pendingWrite = null;
+    this.completion = null;
+    this.modal = null;
+    if (this.confirmState) this.resolveConfirm(false);
+    if (this.typeTimer) {
+      if (this.typingMsg) this.typingMsg.text = this.typingMsg.full;
+      clearInterval(this.typeTimer);
+      this.typeTimer = null;
+      this.typingMsg = null;
+    }
+    if (this.busy && !this.cancelled) {
+      this.cancelled = true;
+      try { if (this.abort) this.abort.abort(); } catch { /* ignore */ }
+    }
+    this.render();
+    return true;
+  }
+
   submit() {
     let line = this.input.trim();
     if (line.startsWith("!")) {
@@ -1907,6 +1943,13 @@ class Screen {
     }
     this.completion = null;
     if (!line) { this.render(); return; }
+    if (this.securityRequired && !securityCommandAllowed(line)) {
+      this.input = "";
+      this.cursor = 0;
+      this.offset = 0;
+      this.sys(securityBlockedNotice(this.securityRequired));
+      return;
+    }
     if (this.hist[this.hist.length - 1] !== line) this.hist.push(line);
     if (this.hist.length > 200) this.hist.splice(0, this.hist.length - 200);
     try { saveJson(HIST_FILE, this.hist); } catch { /* ignore */ }
