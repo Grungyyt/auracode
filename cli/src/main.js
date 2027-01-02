@@ -7,10 +7,6 @@ async function runTUI(state, updateAvailable, opts = {}) {
     process.exit(1);
   }
   const screen = new Screen(state, updateAvailable);
-  const lockSecurity = (info) => {
-    if (!info || !screen.lockForSecurity(info)) return;
-    securityBlockLines(info).forEach((l) => screen.sys(l));
-  };
   const coworkJoinId = opts && opts.coworkJoinId ? String(opts.coworkJoinId) : "";
   const ephemeralClient = Boolean(coworkJoinId);
   // Sauvegarde locale des conversations : reprise après fermeture de l'application.
@@ -79,7 +75,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
   };
   const cwSendChat = (role, text, name, ts) => {
     const c = cowork;
-    if (!c || !c.relay) return Promise.resolve(false);
+    if (!c || !c.relay || screen.securityRequired) return Promise.resolve(false);
     const clean = coworkCleanText(text, 2000);
     if (!clean) return Promise.resolve(false);
     return c.relay.send({
@@ -143,6 +139,12 @@ async function runTUI(state, updateAvailable, opts = {}) {
       try { await Promise.race([c.relay.send({ kind: "bye", name: c.name, final: c.role === "host" }), sleep(500)]); } catch { /* ignore */ }
     }
     if (c.relay) { try { c.relay.stop(); } catch { /* ignore */ } }
+  };
+  // Bloque Aura à chaud : ferme Cowork, verrouille l'écran et affiche la raison.
+  const lockSecurity = (info) => {
+    if (!info || !screen.lockForSecurity(info)) return;
+    if (cowork) { try { coworkStop(true); } catch { /* ignore */ } }
+    securityBlockLines(info).forEach((l) => screen.sys(l));
   };
 
   // Tour de conversation avec Aura, réutilisé par le chat local et par Cowork (hôte).
@@ -2359,7 +2361,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
     if (pumping) return;
     pumping = true;
     try {
-      while (screen.queue.length && !screen.busy && !screen.modal && !screen.confirmState && !screen.stopped) {
+      while (screen.queue.length && !screen.busy && !screen.modal && !screen.confirmState && !screen.stopped && !screen.securityRequired) {
         const next = screen.queue.shift();
         screen.render();
         await screen.onLine(next);
@@ -2381,7 +2383,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
       screen.busy = false;
       screen.sys("Erreur : " + (e && e.message ? e.message : e));
     } finally {
-      if (!pumping && screen.queue.length && !screen.busy && !screen.modal && !screen.confirmState && !screen.stopped) {
+      if (!pumping && screen.queue.length && !screen.busy && !screen.modal && !screen.confirmState && !screen.stopped && !screen.securityRequired) {
         if (pumpTimer) clearTimeout(pumpTimer);
         pumpTimer = setTimeout(() => { pumpTimer = null; pumpQueue(); }, 0);
       }
@@ -2397,13 +2399,13 @@ async function runTUI(state, updateAvailable, opts = {}) {
     } catch { /* silencieux */ }
   }, 30 * 60 * 1000);
   if (updTimer.unref) updTimer.unref();
-  // Contrôle de sécurité toutes les 5 min : bloque Aura dès qu'une mise à jour obligatoire sort.
+  // Contrôle de sécurité toutes les 30 s : bloque Aura dès qu'une mise à jour obligatoire sort.
   const secTimer = setInterval(async () => {
     try {
       const sec = await checkSecurityUpdate();
       if (sec) lockSecurity(sec);
     } catch { /* silencieux */ }
-  }, 5 * 60 * 1000);
+  }, 30 * 1000);
   if (secTimer.unref) secTimer.unref();
   const cwPumpTimer = setInterval(() => { if (cowork && cowork.role === "host" && coworkPending.length) cwPump(); }, 250);
   if (cwPumpTimer.unref) cwPumpTimer.unref();

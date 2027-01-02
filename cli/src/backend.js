@@ -116,6 +116,8 @@ async function checkUpdate() {
 
 // ---------- Mises à jour de sécurité obligatoires ----------
 // security.json (racine du dépôt) publie la version minimale obligatoire.
+// Plancher intégré : même sans réseau ni cache, une version plus ancienne est bloquée.
+const SECURITY_FLOOR = "27.2.2.0.4";
 const SECURITY_URL = "https://raw.githubusercontent.com/Grungyyt/auracode/main/security.json";
 const SECURITY_CACHE_FILE = path.join(HOME, "security-policy.json");
 
@@ -130,13 +132,19 @@ function normalizeSecurityPolicy(policy) {
   return { minVersion: min, message };
 }
 
-// Vérifie une politique de sécurité locale : retourne { version, message } si la
-// version installée est plus ancienne que minVersion, sinon null.
-function securityRequirement(policy, currentVersion = PKG.version) {
+// Vérifie une politique de sécurité : retourne { version, message } si la version
+// installée est plus ancienne que le plus grand entre le plancher intégré et
+// minVersion, sinon null.
+function securityRequirement(policy, currentVersion = PKG.version, floorVersion = SECURITY_FLOOR) {
   const p = normalizeSecurityPolicy(policy);
-  if (!p) return null;
-  if (cmpVer(p.minVersion, currentVersion) <= 0) return null;
-  return { version: p.minVersion, message: p.message };
+  const floor = /^\d+(\.\d+)+$/.test(String(floorVersion || "").trim()) ? String(floorVersion).trim() : "";
+  let min = floor;
+  let message = "Mise à jour de sécurité obligatoire.";
+  if (p && (!min || cmpVer(p.minVersion, min) > 0)) { min = p.minVersion; message = p.message; }
+  else if (p && min && cmpVer(p.minVersion, min) === 0) { message = p.message; }
+  if (!min) return null;
+  if (cmpVer(min, currentVersion) <= 0) return null;
+  return { version: min, message };
 }
 
 // Dernière politique connue, gardée sur le PC pour bloquer même hors ligne.
@@ -144,7 +152,11 @@ const cachedSecurityPolicy = () => normalizeSecurityPolicy(loadJson(SECURITY_CAC
 const cacheSecurityPolicy = (policy) => {
   const p = normalizeSecurityPolicy(policy);
   if (!p) return;
-  try { saveJson(SECURITY_CACHE_FILE, p); } catch { /* ignore */ }
+  try {
+    const prev = cachedSecurityPolicy();
+    if (prev && prev.minVersion === p.minVersion && prev.message === p.message) return;
+    saveJson(SECURITY_CACHE_FILE, p);
+  } catch { /* ignore */ }
 };
 
 // Retourne { version, message } si Aura est bloquée tant qu'une mise à jour de
@@ -166,9 +178,12 @@ async function checkSecurityUpdate(currentVersion = PKG.version) {
     cacheSecurityPolicy(policy);
     return securityRequirement(policy, currentVersion);
   }
-  // Vérification impossible : appliquer la dernière politique connue.
+  // Vérification impossible : appliquer la dernière politique connue (qui inclut le
+  // plancher intégré), sinon le plancher seul.
   const cached = cachedSecurityPolicy();
   if (cached) return securityRequirement(cached, currentVersion);
+  const floorReq = securityRequirement(null, currentVersion);
+  if (floorReq) return floorReq;
   return undefined;
 }
 

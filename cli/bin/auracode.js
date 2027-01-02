@@ -22,7 +22,7 @@ const CONFIG_FILE = path.join(HOME, "config.json");
 const SESSIONS_FILE = path.join(HOME, "sessions.json");
 const HIST_FILE = path.join(HOME, "history.json");
 
-const PKG = { version: "27.2.1.0.4" };
+const PKG = { version: "27.2.2.0.4" };
 const DISCORD_CLIENT_ID = "1560995251307552848";
 let discordSock = null;
 let discordReady = false;
@@ -2625,6 +2625,8 @@ async function checkUpdate() {
 
 // ---------- Mises à jour de sécurité obligatoires ----------
 // security.json (racine du dépôt) publie la version minimale obligatoire.
+// Plancher intégré : même sans réseau ni cache, une version plus ancienne est bloquée.
+const SECURITY_FLOOR = "27.2.2.0.4";
 const SECURITY_URL = "https://raw.githubusercontent.com/Grungyyt/auracode/main/security.json";
 const SECURITY_CACHE_FILE = path.join(HOME, "security-policy.json");
 
@@ -2639,13 +2641,19 @@ function normalizeSecurityPolicy(policy) {
   return { minVersion: min, message };
 }
 
-// Vérifie une politique de sécurité locale : retourne { version, message } si la
-// version installée est plus ancienne que minVersion, sinon null.
-function securityRequirement(policy, currentVersion = PKG.version) {
+// Vérifie une politique de sécurité : retourne { version, message } si la version
+// installée est plus ancienne que le plus grand entre le plancher intégré et
+// minVersion, sinon null.
+function securityRequirement(policy, currentVersion = PKG.version, floorVersion = SECURITY_FLOOR) {
   const p = normalizeSecurityPolicy(policy);
-  if (!p) return null;
-  if (cmpVer(p.minVersion, currentVersion) <= 0) return null;
-  return { version: p.minVersion, message: p.message };
+  const floor = /^\d+(\.\d+)+$/.test(String(floorVersion || "").trim()) ? String(floorVersion).trim() : "";
+  let min = floor;
+  let message = "Mise à jour de sécurité obligatoire.";
+  if (p && (!min || cmpVer(p.minVersion, min) > 0)) { min = p.minVersion; message = p.message; }
+  else if (p && min && cmpVer(p.minVersion, min) === 0) { message = p.message; }
+  if (!min) return null;
+  if (cmpVer(min, currentVersion) <= 0) return null;
+  return { version: min, message };
 }
 
 // Dernière politique connue, gardée sur le PC pour bloquer même hors ligne.
@@ -2653,7 +2661,11 @@ const cachedSecurityPolicy = () => normalizeSecurityPolicy(loadJson(SECURITY_CAC
 const cacheSecurityPolicy = (policy) => {
   const p = normalizeSecurityPolicy(policy);
   if (!p) return;
-  try { saveJson(SECURITY_CACHE_FILE, p); } catch { /* ignore */ }
+  try {
+    const prev = cachedSecurityPolicy();
+    if (prev && prev.minVersion === p.minVersion && prev.message === p.message) return;
+    saveJson(SECURITY_CACHE_FILE, p);
+  } catch { /* ignore */ }
 };
 
 // Retourne { version, message } si Aura est bloquée tant qu'une mise à jour de
@@ -2675,9 +2687,12 @@ async function checkSecurityUpdate(currentVersion = PKG.version) {
     cacheSecurityPolicy(policy);
     return securityRequirement(policy, currentVersion);
   }
-  // Vérification impossible : appliquer la dernière politique connue.
+  // Vérification impossible : appliquer la dernière politique connue (qui inclut le
+  // plancher intégré), sinon le plancher seul.
   const cached = cachedSecurityPolicy();
   if (cached) return securityRequirement(cached, currentVersion);
+  const floorReq = securityRequirement(null, currentVersion);
+  if (floorReq) return floorReq;
   return undefined;
 }
 
@@ -6081,6 +6096,10 @@ class Screen {
     this.pendingWrite = null;
     this.completion = null;
     this.modal = null;
+    this.sidebar = false;
+    this.apiPanel = false;
+    this.account = false;
+    this.celebrating = false;
     if (this.confirmState) this.resolveConfirm(false);
     if (this.typeTimer) {
       if (this.typingMsg) this.typingMsg.text = this.typingMsg.full;
@@ -6200,6 +6219,8 @@ class Screen {
     if (seqMod !== null) { this.applyEnterSequence(seqMod); return; }
     if (key.ctrl && (key.name === "c" || key.name === "d")) { this.quit(); return; }
     if (this.updatePanel) return;
+    // Aura verrouillée : pas de panneaux, palette, aide ni changement de conversation.
+    if (this.securityRequired && (key.name === "f1" || key.name === "f2" || key.name === "f3" || (key.ctrl && (key.name === "p" || key.name === "o")))) return;
     const pageStep = Math.max(3, (this.lastViewH || 10) - 2);
     if (key.name === "pageup") { this.scrollBy(pageStep); return; }
     if (key.name === "pagedown") { this.scrollBy(-pageStep); return; }
@@ -6349,10 +6370,6 @@ async function runTUI(state, updateAvailable, opts = {}) {
     process.exit(1);
   }
   const screen = new Screen(state, updateAvailable);
-  const lockSecurity = (info) => {
-    if (!info || !screen.lockForSecurity(info)) return;
-    securityBlockLines(info).forEach((l) => screen.sys(l));
-  };
   const coworkJoinId = opts && opts.coworkJoinId ? String(opts.coworkJoinId) : "";
   const ephemeralClient = Boolean(coworkJoinId);
   // Sauvegarde locale des conversations : reprise après fermeture de l'application.
@@ -6421,7 +6438,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
   };
   const cwSendChat = (role, text, name, ts) => {
     const c = cowork;
-    if (!c || !c.relay) return Promise.resolve(false);
+    if (!c || !c.relay || screen.securityRequired) return Promise.resolve(false);
     const clean = coworkCleanText(text, 2000);
     if (!clean) return Promise.resolve(false);
     return c.relay.send({
@@ -6485,6 +6502,12 @@ async function runTUI(state, updateAvailable, opts = {}) {
       try { await Promise.race([c.relay.send({ kind: "bye", name: c.name, final: c.role === "host" }), sleep(500)]); } catch { /* ignore */ }
     }
     if (c.relay) { try { c.relay.stop(); } catch { /* ignore */ } }
+  };
+  // Bloque Aura à chaud : ferme Cowork, verrouille l'écran et affiche la raison.
+  const lockSecurity = (info) => {
+    if (!info || !screen.lockForSecurity(info)) return;
+    if (cowork) { try { coworkStop(true); } catch { /* ignore */ } }
+    securityBlockLines(info).forEach((l) => screen.sys(l));
   };
 
   // Tour de conversation avec Aura, réutilisé par le chat local et par Cowork (hôte).
@@ -8701,7 +8724,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
     if (pumping) return;
     pumping = true;
     try {
-      while (screen.queue.length && !screen.busy && !screen.modal && !screen.confirmState && !screen.stopped) {
+      while (screen.queue.length && !screen.busy && !screen.modal && !screen.confirmState && !screen.stopped && !screen.securityRequired) {
         const next = screen.queue.shift();
         screen.render();
         await screen.onLine(next);
@@ -8723,7 +8746,7 @@ async function runTUI(state, updateAvailable, opts = {}) {
       screen.busy = false;
       screen.sys("Erreur : " + (e && e.message ? e.message : e));
     } finally {
-      if (!pumping && screen.queue.length && !screen.busy && !screen.modal && !screen.confirmState && !screen.stopped) {
+      if (!pumping && screen.queue.length && !screen.busy && !screen.modal && !screen.confirmState && !screen.stopped && !screen.securityRequired) {
         if (pumpTimer) clearTimeout(pumpTimer);
         pumpTimer = setTimeout(() => { pumpTimer = null; pumpQueue(); }, 0);
       }
@@ -8739,13 +8762,13 @@ async function runTUI(state, updateAvailable, opts = {}) {
     } catch { /* silencieux */ }
   }, 30 * 60 * 1000);
   if (updTimer.unref) updTimer.unref();
-  // Contrôle de sécurité toutes les 5 min : bloque Aura dès qu'une mise à jour obligatoire sort.
+  // Contrôle de sécurité toutes les 30 s : bloque Aura dès qu'une mise à jour obligatoire sort.
   const secTimer = setInterval(async () => {
     try {
       const sec = await checkSecurityUpdate();
       if (sec) lockSecurity(sec);
     } catch { /* silencieux */ }
-  }, 5 * 60 * 1000);
+  }, 30 * 1000);
   if (secTimer.unref) secTimer.unref();
   const cwPumpTimer = setInterval(() => { if (cowork && cowork.role === "host" && coworkPending.length) cwPump(); }, 250);
   if (cwPumpTimer.unref) cwPumpTimer.unref();

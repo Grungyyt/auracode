@@ -1912,6 +1912,10 @@ class Screen {
     this.pendingWrite = null;
     this.completion = null;
     this.modal = null;
+    this.sidebar = false;
+    this.apiPanel = false;
+    this.account = false;
+    this.celebrating = false;
     if (this.confirmState) this.resolveConfirm(false);
     if (this.typeTimer) {
       if (this.typingMsg) this.typingMsg.text = this.typingMsg.full;
@@ -2031,6 +2035,8 @@ class Screen {
     if (seqMod !== null) { this.applyEnterSequence(seqMod); return; }
     if (key.ctrl && (key.name === "c" || key.name === "d")) { this.quit(); return; }
     if (this.updatePanel) return;
+    // Aura verrouillée : pas de panneaux, palette, aide ni changement de conversation.
+    if (this.securityRequired && (key.name === "f1" || key.name === "f2" || key.name === "f3" || (key.ctrl && (key.name === "p" || key.name === "o")))) return;
     const pageStep = Math.max(3, (this.lastViewH || 10) - 2);
     if (key.name === "pageup") { this.scrollBy(pageStep); return; }
     if (key.name === "pagedown") { this.scrollBy(-pageStep); return; }

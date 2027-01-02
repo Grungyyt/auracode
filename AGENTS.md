@@ -37,16 +37,18 @@ Ce fichier explique les règles du projet AuraCode aux assistants IA (agents) qu
 ## Mises à jour de sécurité
 
 - `security.json` contient `minVersion` (version minimale obligatoire) et `message`.
-- Au démarrage et pendant la session, le client lit `security.json`. Si `minVersion` est plus grand que la version installée (`cmpVer(minVersion, PKG.version) > 0`), **Aura est bloquée** : en ligne de commande, seuls `auracode update`, `auracode uninstall`, `--help` et `--version` fonctionnent ; dans l'interface, seuls `/update` et `/exit` (ou `Ctrl+C`) fonctionnent. En terminal interactif, AuraCode tente la mise à jour automatiquement au démarrage.
-- La dernière politique de sécurité connue est mise en cache dans `~/.auracode/security-policy.json`. Si `security.json` est inaccessible (hors ligne, erreur HTTP), le client applique ce cache : Aura reste bloquée si la version en cache exige une version plus récente, sinon Aura reste utilisable. Ne jamais bloquer sans politique connue.
+- Au démarrage et pendant la session, le client lit `security.json`. Si la version installée est plus ancienne que le plus grand entre `minVersion` et `SECURITY_FLOOR` (plancher intégré dans `backend.js`), **Aura est bloquée** : en ligne de commande, seuls `auracode update`, `auracode uninstall`, `--help` et `--version` fonctionnent ; dans l'interface, seuls `/update`, `/exit`, `/quit`, `/q` (ou `Ctrl+C`) fonctionnent. En terminal interactif, AuraCode tente la mise à jour automatiquement au démarrage.
+- Pendant une session, la sécurité est revérifiée toutes les 30 secondes. Au verrouillage : file d'attente vidée, réponse en cours annulée, Cowork arrêté, modales/confirmations fermées, raccourcis F1/F2/F3/Ctrl+P/Ctrl+O bloqués.
+- La dernière politique de sécurité connue est mise en cache dans `~/.auracode/security-policy.json`. Si `security.json` est inaccessible (hors ligne, erreur HTTP), le client applique le plancher intégré puis ce cache : Aura reste bloquée si la version en cache exige une version plus récente, sinon Aura reste utilisable. Ne jamais bloquer sans politique connue ni plancher applicable.
 - Ne pas ajouter de variable d'environnement ni d'option qui désactive, détourne ou modifie ce contrôle de sécurité.
-- Les versions antérieures à `27.2.1.0.4` ne contiennent pas ce contrôle : la première version protégée est `27.2.1.0.4`.
-- Première mise à jour de sécurité : **27.2.1.0.4**. Format d'une mise à jour de sécurité : `27.2.<n>.0.4` (le troisième nombre augmente à chaque mise à jour de sécurité).
+- Le plancher intégré ne s'applique qu'aux versions qui le contiennent (`27.2.2.0.4` et plus) : une version `27.2.1.0.4` sans réseau et sans fichier de cache peut encore démarrer.
+- Première mise à jour de sécurité : **27.2.1.0.4**. Dernière mise à jour de sécurité : **27.2.2.0.4**. Format d'une mise à jour de sécurité : `27.2.<n>.0.4` (le troisième nombre augmente à chaque mise à jour de sécurité).
 - Pour publier une nouvelle mise à jour de sécurité :
-  1. Augmenter la version dans `cli/package.json` (exemple : `27.2.2.0.4`).
+  1. Augmenter la version dans `cli/package.json` (exemple : `27.2.3.0.4`).
   2. Mettre `minVersion` dans `security.json` à la même version et adapter le `message`.
-  3. Régénérer le bundle, lancer les tests, committer et pousser sur `main`.
-  4. Le workflow publie la release ; les versions plus anciennes bloquent Aura et proposent la mise à jour.
+  3. Mettre `SECURITY_FLOOR` dans `cli/src/backend.js` à la même version (plancher intégré qui bloque aussi les versions modifiées localement).
+  4. Régénérer le bundle, lancer les tests, committer et pousser sur `main`.
+  5. Le workflow publie la release ; les versions plus anciennes bloquent Aura et proposent la mise à jour.
 
 ## Tests et vérifications
 

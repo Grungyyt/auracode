@@ -1,4 +1,4 @@
 {
-  "minVersion": "27.2.1.0.4",
-  "message": "AuraCode 27.2.1.0.4 est la première mise à jour de sécurité. Aura n'est plus utilisable tant que cette version n'est pas installée."
+  "minVersion": "27.2.2.0.4",
+  "message": "AuraCode 27.2.2.0.4 est une mise à jour de sécurité obligatoire : le blocage des anciennes versions est renforcé. Aura n'est plus utilisable tant que cette version n'est pas installée."
 }
